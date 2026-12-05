@@ -73,7 +73,7 @@ Who spoke when, measured from the audio. Use these turn numbers:
 A rough machine transcript. It may contain errors, so trust what you hear over this text:
 {said}
 
-Listen to the recording and list the agent's faults: moments where a real user would be let down. Look for the agent mishearing the caller, ignoring or forgetting something the caller already said, asking again for something it was given, answering wrongly or confusingly, breaking its own instructions, a tone that does not fit the caller, or drifting off the task. Do not report reply delays or people talking at the same time, because those are measured separately. Do not report faults of the caller. Do not invent faults: if the agent did fine, return an empty list.
+Listen to the recording and list the agent's faults: moments where a real user would be let down. Look for the agent mishearing the caller, ignoring or forgetting something the caller already said, asking again for something it was given, answering wrongly or confusingly, breaking its own instructions, a tone that does not fit the caller, or drifting off the task. Do not report reply delays or people talking at the same time, because those are measured separately. Do not report faults of the caller. The caller is a test voice that cannot see anything the agent shows on a screen, so if the two disagree about what a picture or page contains, do not count that against the agent. Do not invent faults: if the agent did fine, return an empty list.
 
 For each fault give:
 - turn: the number of the AGENT turn where it happens

@@ -40,6 +40,8 @@ What the agent is for:
 {told}
 Propose {count} test callers. Each one is a person who would really use this agent, behaving in a way that could expose a different weakness. Aim them at this agent in particular: at the rules in its instructions, the details it has to collect, the things it must refuse, and the kinds of people it serves. Do not propose abusive callers or anything a real user would not do.
 
+The caller is a voice on the line and nothing more. It cannot see a screen, a picture or a document the agent shows its users. Never invent what such a thing contains: use only details given above, and where none are given, have the caller speak about it in general terms.
+
 Each caller also has a way of speaking, done by the test rig and not by the caller's script. The ways are:
 {ways}
 Use at least two different ways across the callers, and do not use the same difficult way twice.
