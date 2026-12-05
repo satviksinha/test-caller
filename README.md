@@ -20,7 +20,7 @@ It tests an agent from the outside, so it works whatever the agent is built with
 
 ## Who should call?
 
-You can pick a caller, write one, or let Gemini plan them. For a plan, `gemini-4-hydrogen` reads what the agent is for and, if you paste them, the agent's own instructions. It proposes three callers, each a person who would really use the agent and each aimed at a different weak spot: a rule the agent must keep, a detail it has to collect, a kind of person it serves. Every proposal says what it is looking for. You can edit any of them, then one click runs them one after another and each call gets its own report.
+Gemini plans the callers. `gemini-4-hydrogen` reads what the agent is for and, if you paste them, the agent's own instructions. It proposes three callers, each a person who would really use the agent and each aimed at a different weak spot: a rule the agent must keep, a detail it has to collect, a kind of person it serves. Every proposal says what it is looking for. You can change any of them, leave one out, or add a caller of your own. Then one click runs them one after another and each call gets its own report.
 
 Pasted instructions also go to the listening pass, so the report can say when the agent broke one of its own rules.
 
