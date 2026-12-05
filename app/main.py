@@ -39,15 +39,19 @@ def list_calls() -> list[dict]:
     return calls.list_calls()
 
 
+class SelftestRequest(BaseModel):
+    manner: str = "plain"
+
+
 @app.post("/api/calls/selftest")
-async def start_selftest() -> dict:
+async def start_selftest(req: SelftestRequest | None = None) -> dict:
     """Start a 40-second call between the caller and the stand-in clinic agent."""
     missing = [k for k in ("GEMINI_API_KEY", "LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET") if not os.environ.get(k)]
     if missing:
         raise HTTPException(503, "This server is missing settings for the stand-in call: " + ", ".join(missing))
     if calls.busy():
         raise HTTPException(409, "A call is already running. Wait for it to finish.")
-    return {"id": calls.start_selftest()}
+    return {"id": calls.start_selftest(manner_key=req.manner if req else "plain")}
 
 
 class CallRequest(BaseModel):
@@ -56,6 +60,7 @@ class CallRequest(BaseModel):
     brief: str
     seconds: float = 60
     name: str = ""
+    manner: str = "plain"
 
 
 @app.post("/api/calls")
@@ -68,12 +73,12 @@ async def start_call(req: CallRequest) -> dict:
     if calls.busy():
         raise HTTPException(409, "A call is already running. Wait for it to finish.")
     seconds = max(10, min(req.seconds, 180))
-    return {"id": calls.start_call(req.url.strip(), req.token.strip(), req.brief.strip(), seconds, os.environ["GEMINI_API_KEY"], req.name.strip()[:60])}
+    return {"id": calls.start_call(req.url.strip(), req.token.strip(), req.brief.strip(), seconds, os.environ["GEMINI_API_KEY"], req.name.strip()[:60], req.manner)}
 
 
 @app.get("/api/defaults")
 def defaults() -> dict:
-    return {"brief": calls.DEFAULT_BRIEF}
+    return {"brief": calls.DEFAULT_BRIEF, "manners": calls.describe_all()}
 
 
 @app.get("/api/calls/{call_id}")

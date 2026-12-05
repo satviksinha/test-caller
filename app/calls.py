@@ -8,6 +8,7 @@ import os
 
 from app import audio, listener, scorer, store
 from app.caller import run_call
+from app.manners import MANNERS, describe_all
 from app.selftest import AGENT, CALLER, run_selftest
 
 DEFAULT_BRIEF = CALLER
@@ -124,20 +125,22 @@ def _start(call_id: str, seconds: float, meta: dict, make_call) -> str:
     return call_id
 
 
-def start_selftest(seconds: float = 40) -> str:
+def start_selftest(seconds: float = 40, manner_key: str = "plain") -> str:
     call_id = f"selftest-{int(time.time())}"
-    meta = {"target": "Stand-in clinic agent", "caller_brief": CALLER, "agent_brief": AGENT}
-    return _start(call_id, seconds, meta, lambda folder, lines: run_selftest(call_id, folder, seconds, live_lines=lines))
+    manner = MANNERS.get(manner_key, MANNERS["plain"])
+    meta = {"target": "Stand-in clinic agent", "caller_brief": CALLER, "agent_brief": AGENT, "manner": manner.label, "manner_what": manner.what}
+    return _start(call_id, seconds, meta, lambda folder, lines: run_selftest(call_id, folder, seconds, live_lines=lines, manner=manner))
 
 
-def start_call(url: str, token: str, brief: str, seconds: float, api_key: str, name: str = "") -> str:
+def start_call(url: str, token: str, brief: str, seconds: float, api_key: str, name: str = "", manner_key: str = "plain") -> str:
     """Call an agent the user pointed us at. The token decides which room, and nothing else is reachable."""
     call_id = f"call-{int(time.time())}"
-    meta = {"target": name or "Your agent", "caller_brief": brief, "agent_brief": None}
+    manner = MANNERS.get(manner_key, MANNERS["plain"])
+    meta = {"target": name or "Your agent", "caller_brief": brief, "agent_brief": None, "manner": manner.label, "manner_what": manner.what}
     return _start(
         call_id, seconds, meta,
         lambda folder, lines: run_call(
             api_key=api_key, instructions=brief, out_dir=folder, url=url, token=token,
-            max_seconds=seconds, voice="Puck", live_lines=lines,
+            max_seconds=seconds, voice="Puck", live_lines=lines, manner=manner,
         ),
     )

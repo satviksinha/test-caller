@@ -72,6 +72,7 @@
   .mark { position: absolute; top: -6px; width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 7px solid var(--ink); transform: translateX(-5px); }
   @media (max-width: 640px) { .numbers { grid-template-columns: repeat(2, 1fr); } .numbers > div:nth-child(3) { border-left: 0; } }
   .form label { display: block; font-size: 13px; color: var(--soft); margin-bottom: 10px; }
+  .form select { display: block; margin-top: 4px; }
   .form input, .form textarea { display: block; width: 100%; margin-top: 4px; font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
   .form label.inline { display: flex; align-items: center; gap: 6px; margin: 0; }
   .form label.inline input { width: 72px; margin: 0; }
@@ -100,6 +101,8 @@
     <label>LiveKit URL<input id="f-url" placeholder="wss://your-project.livekit.cloud" autocomplete="off" /></label>
     <label>Join token<input id="f-token" placeholder="The token your app gives a user when they start a session" autocomplete="off" /></label>
     <label>Who is calling, and what do they want?<textarea id="f-brief" rows="4"></textarea></label>
+    <label>How do they speak?<select id="f-manner"></select></label>
+    <p id="manner-what" class="soft" style="margin:-4px 0 12px"></p>
     <div class="row">
       <label class="inline">Stop after <input id="f-seconds" type="number" value="60" min="10" max="180" /> seconds</label>
       <button id="call-btn">Start the call</button>
@@ -211,7 +214,8 @@ function renderReport(d) {
     return;
   }
   const n = r.numbers;
-  let html = `<div class="numbers">
+  let html = d.manner ? `<p class="soft" style="margin-bottom:10px">Caller's way of speaking: <b style="color:var(--ink)">${escapeHtml(d.manner)}</b>. ${escapeHtml(d.manner_what || "")}</p>` : "";
+  html += `<div class="numbers">
     <div><b>${secs(n.reply_delay_median)}</b><span>typical reply delay, over ${n.replies_measured} replies</span></div>
     <div><b>${secs(n.reply_delay_worst)}</b><span>slowest reply${n.reply_delay_worst_at != null ? ", at " + clock(n.reply_delay_worst_at) : ""}</span></div>
     <div><b>${n.talk_over_count}</b><span>times both talked at once, ${n.talk_over_seconds.toFixed(1)} s in all</span></div>
@@ -297,11 +301,16 @@ async function begin(url, body) {
   }
 }
 
-$("run").onclick = () => begin("/api/calls/selftest");
+$("run").onclick = () => begin("/api/calls/selftest", { manner: $("f-manner").value });
 $("call-btn").onclick = () => begin("/api/calls", {
-  name: $("f-name").value, url: $("f-url").value, token: $("f-token").value, brief: $("f-brief").value, seconds: Number($("f-seconds").value) || 60,
+  manner: $("f-manner").value, name: $("f-name").value, url: $("f-url").value, token: $("f-token").value, brief: $("f-brief").value, seconds: Number($("f-seconds").value) || 60,
 });
-getJSON("/api/defaults").then(d => { if (!$("f-brief").value) $("f-brief").value = d.brief; });
+getJSON("/api/defaults").then(d => {
+  if (!$("f-brief").value) $("f-brief").value = d.brief;
+  $("f-manner").innerHTML = d.manners.map(m => `<option value="${m.key}">${escapeHtml(m.label)}</option>`).join("");
+  const say = () => { $("manner-what").textContent = d.manners.find(m => m.key === $("f-manner").value).what; };
+  $("f-manner").onchange = say; say();
+});
 try { $("f-url").value = localStorage.getItem("lk-url") || ""; $("f-url").onchange = e => localStorage.setItem("lk-url", e.target.value); } catch (_) {}
 
 // Playhead follows the audio. Clicking the timeline seeks.

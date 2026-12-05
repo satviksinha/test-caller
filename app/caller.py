@@ -15,6 +15,7 @@ import numpy as np
 from google import genai
 from google.genai import types
 
+from app.manners import MANNERS, Manner
 from app.transport import HEAR_RATE, SPEAK_RATE, LiveKitTransport, Transport
 
 LIVE_MODEL = "gemini-4-live"
@@ -78,6 +79,7 @@ async def run_call(
     label: str = "caller",
     live_lines: list[dict] | None = None,
     hello_after: float | None = 6,
+    manner: Manner | None = None,
 ) -> CallResult:
     """Talk until the time limit or until the other side leaves, and save both sides.
 
@@ -85,9 +87,12 @@ async def run_call(
     speak first; leave it out for a caller who waits for the agent's greeting.
     Pass a list as `live_lines` to watch the transcript fill in during the call.
     If the line is silent for `hello_after` seconds at the start, the caller says
-    hello, as a person would.
+    hello, as a person would. `manner` is a difficult way of speaking, done by
+    changing what the model hears and how its voice goes out.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
+    manner = manner or MANNERS["plain"]
+    instructions = instructions + manner.brief
     if transport is None:
         transport = LiveKitTransport(url, token, label)
     # The SDK default API version rejects live sessions with a 404; v1beta accepts them.
@@ -113,6 +118,11 @@ async def run_call(
     spoke = Track(SPEAK_RATE)
     transcript: list[dict] = live_lines if live_lines is not None else []
     sound = {"heard": False, "spoke": False}
+    # Shared between the two loops. `deaf_until`: feed Gemini silence until then, so it
+    # neither waits for the agent to finish nor gets cut off by it. `playhead`: when the
+    # caller's queued speech will finish playing.
+    state = {"deaf_until": 0.0, "playhead": 0.0, "cut_in_pending": False}
+    silence = np.zeros(HEAR_RATE // 100, dtype=np.int16).tobytes()
     stats = {"resyncs": 0, "resync_ms": [], "frames": 0, "frame_ms": 0, "max_queue": 0}
 
     async with client.aio.live.connect(model=LIVE_MODEL, config=config) as session:
@@ -120,6 +130,9 @@ async def run_call(
         async def listen() -> None:
             """Other side's audio -> Gemini, and onto the heard track."""
             pos = None
+            talking_since = None  # when the agent's current stretch of speech began
+            last_loud = -10.0
+            cut_in_this_stretch = False
             async for arrived, pcm in transport.heard():
                 wall = int((arrived - t0) * HEAR_RATE) - len(pcm)
                 # Chunks follow one another. Follow the arrival clock only if we drift.
@@ -135,13 +148,36 @@ async def run_call(
                 if not sound["heard"] and np.abs(pcm).max() > 1500:
                     sound["heard"] = True
                 pos += len(pcm)
+
+                t = now()
+                if np.abs(pcm).max() > 1500:
+                    if talking_since is None:
+                        talking_since = t
+                    last_loud = t
+                elif talking_since is not None and t - last_loud > 0.5:
+                    talking_since, cut_in_this_stretch = None, False
+                if (
+                    manner.interrupt_after
+                    and talking_since is not None
+                    and not cut_in_this_stretch
+                    and t - talking_since >= manner.interrupt_after
+                    and t >= state["playhead"]
+                    and t >= state["deaf_until"]
+                ):
+                    # Stop listening. Gemini hears the agent trail off and starts its reply
+                    # while the agent is in fact still mid-sentence.
+                    cut_in_this_stretch = True
+                    state["deaf_until"], state["cut_in_pending"] = t + 4.0, True
+                    transcript.append({"t": round(t, 2), "who": label, "event": "stopped listening to cut in"})
+
+                deaf = t < state["deaf_until"]
                 await session.send_realtime_input(
-                    audio=types.Blob(data=pcm.tobytes(), mime_type=f"audio/pcm;rate={HEAR_RATE}")
+                    audio=types.Blob(data=silence if deaf else pcm.tobytes(), mime_type=f"audio/pcm;rate={HEAR_RATE}")
                 )
 
         async def speak() -> None:
             """Gemini audio -> other side, and onto the spoke track."""
-            playhead = 0.0  # when the audio already queued will finish playing
+            new_turn = True
             while True:
                 async for msg in session.receive():
                     content = msg.server_content
@@ -149,9 +185,12 @@ async def run_call(
                         continue
                     if content.interrupted:
                         transport.stop_speaking()
-                        playhead = now()
-                        spoke.cut_after(int(playhead * SPEAK_RATE))
+                        state["playhead"] = now()
+                        spoke.cut_after(int(state["playhead"] * SPEAK_RATE))
                         transcript.append({"t": round(now(), 2), "who": label, "event": "cut off"})
+                        new_turn = True
+                    if content.turn_complete:
+                        new_turn = True
                     if content.output_transcription and content.output_transcription.text:
                         transcript.append({"t": round(now(), 2), "who": label, "text": content.output_transcription.text})
                     if content.input_transcription and content.input_transcription.text:
@@ -160,10 +199,21 @@ async def run_call(
                         blob = part.inline_data
                         if blob is None or not blob.data:
                             continue
-                        pcm = np.frombuffer(blob.data, dtype=np.int16).copy()
-                        start = max(now(), playhead)
+                        pcm = manner.shape(np.frombuffer(blob.data, dtype=np.int16).copy())
+                        start = max(now(), state["playhead"])
+                        if new_turn:
+                            new_turn = False
+                            if manner.reply_pause:
+                                # Sit in silence first. Real silence goes down the line so timing stays true.
+                                transcript.append({"t": round(now(), 2), "who": label, "event": f"paused {manner.reply_pause:.0f} s before answering"})
+                                await transport.speak(np.zeros(int(manner.reply_pause * SPEAK_RATE), dtype=np.int16))
+                                start += manner.reply_pause
                         spoke.put(int(start * SPEAK_RATE), pcm)
-                        playhead = start + len(pcm) / SPEAK_RATE
+                        state["playhead"] = start + len(pcm) / SPEAK_RATE
+                        if manner.reply_pause or state["cut_in_pending"] or manner.interrupt_after and now() < state["deaf_until"]:
+                            # Keep not listening until this speech has finished playing.
+                            state["deaf_until"] = state["playhead"] + 0.2
+                            state["cut_in_pending"] = False
                         sound["spoke"] = True
                         await transport.speak(pcm)
 
