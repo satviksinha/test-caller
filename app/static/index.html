@@ -207,7 +207,7 @@ async function refreshList() {
   $("calls").innerHTML = calls.length ? calls.map(c => {
     const when = new Date(c.started * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     let line;
-    if (c.status === "running") line = `<span class="mono live">calling now</span>`;
+    if (c.status === "running") line = `<span class="mono live">calling now${liveId === c.id && hearing() ? " · sound on" : ""}</span>`;
     else if (c.status === "queued") line = `<span class="mono">waiting its turn</span>`;
     else if (c.status === "scoring") line = `<span class="mono live">building report</span>`;
     else if (c.status === "failed") line = `<span class="mono live">failed</span>`;
@@ -216,6 +216,8 @@ async function refreshList() {
     return `<button class="call ${c.id === current ? "on" : ""}" data-id="${esc(c.id)}" ${c.status === "queued" ? "disabled" : ""}><b>${esc(c.target)}</b><span>${esc(withManner(c))}</span>${line}</button>`;
   }).join("") : `<p class="soft" style="padding:4px 20px">No calls yet. Start one with the demo agent, which needs no setup.</p>`;
   $("calls").querySelectorAll(".call").forEach(b => b.onclick = () => { location.hash = "#call/" + b.dataset.id; });
+  const onCall = calls.find(c => c.status === "running");
+  if (soundOn && onCall && liveId !== onCall.id && liveCtx) listenLive(onCall.id);   // follow the queue from one call to the next
   const nowBusy = calls.some(inFlight);
   if (nowBusy !== wasBusy) { wasBusy = nowBusy; if (formSync && $("start")) formSync(); }   // the form's button follows calls starting and ending
   if (nowBusy) listTimer = setTimeout(refreshList, 2000);
@@ -224,7 +226,7 @@ async function refreshList() {
 // ---------- new call
 
 function viewNew(message) {
-  current = null; stopPlayback(); stopLive();
+  current = null; stopPlayback();
   const busy = () => calls.some(inFlight);
   $("page").innerHTML = `
     <div class="label">New test</div>
@@ -322,6 +324,7 @@ function viewNew(message) {
       Object.assign(body, { name: $("f-name").value, url, tokens, endpoint, auth, image: seen, agent_brief: $("f-instructions").value.trim() || $("f-about").value.trim() });
       try { localStorage.setItem("lk-endpoint", endpoint); localStorage.setItem("lk-url", url); localStorage.setItem("lk-name", $("f-name").value); localStorage.setItem("lk-about", $("f-about").value); } catch (_) {}
     }
+    if (soundOn) wakeSound();
     $("start").disabled = true; say("Connecting…");
     try { const res = await api("/api/batches", body); await refreshList(); location.hash = "#call/" + res.id; }
     catch (e) { say(e.message, true); $("start").disabled = false; }
@@ -378,20 +381,27 @@ function headHtml(d, kicker) {
 }
 
 // The call's sound while it runs. The server sends both sides mixed as raw 16 kHz samples.
-let liveId = null, liveCtx = null, liveStop = null;
-function stopLive() {
-  if (liveStop) liveStop.abort();
-  if (liveCtx) liveCtx.close();
-  liveId = liveCtx = liveStop = null;
-  if ($("listen")) { $("listen").textContent = "Listen live"; $("live-note").textContent = "Stopped listening. The recording appears when the call ends."; }
+// Sound is on unless the user mutes it, and it follows whichever call is running.
+let liveId = null, liveCtx = null, liveGain = null, liveStop = null, soundOn = true;
+const hearing = () => !!(liveId && liveCtx && liveCtx.state === "running");
+function liveNote() {
+  if (!$("listen")) return;
+  $("listen").textContent = hearing() ? "Mute" : "Listen live";
+  $("live-note").textContent = hearing() ? "You are hearing both sides, about half a second behind."
+    : soundOn ? "Press Listen live to hear the call as it happens." : "Sound is off. The recording appears when the call ends.";
 }
+function wakeSound() {   // called from a click, which is when a browser lets a page start making sound
+  if (!liveCtx) { liveCtx = new AudioContext(); liveGain = liveCtx.createGain(); liveGain.connect(liveCtx.destination); liveCtx.onstatechange = liveNote; }
+  if (liveCtx.state === "suspended") liveCtx.resume().catch(() => {});
+}
+function stopLive() { if (liveStop) liveStop.abort(); liveId = liveStop = null; liveNote(); }
 async function listenLive(id) {
-  stopLive();
-  liveId = id; liveCtx = new AudioContext(); liveStop = new AbortController();
-  const ctx = liveCtx;
-  $("listen").textContent = "Stop listening"; $("live-note").textContent = "You are hearing both sides, about half a second behind.";
+  if (liveStop) liveStop.abort();
+  wakeSound();
+  const ctx = liveCtx, stop = liveStop = new AbortController();
+  liveId = id; liveNote();
   try {
-    const res = await fetch(`/api/calls/${id}/live`, { signal: liveStop.signal });
+    const res = await fetch(`/api/calls/${id}/live`, { signal: stop.signal });
     if (!res.ok) throw new Error("not running");
     const reader = res.body.getReader();
     let at = 0, odd = null;
@@ -402,14 +412,17 @@ async function listenLive(id) {
       if (odd !== null) { bytes = new Uint8Array(value.length + 1); bytes[0] = odd; bytes.set(value, 1); odd = null; }
       if (bytes.length % 2) { odd = bytes[bytes.length - 1]; bytes = bytes.subarray(0, bytes.length - 1); }
       if (!bytes.length) continue;
+      if (ctx.state !== "running") { at = 0; continue; }   // not allowed to play yet: drop it instead of piling it up
       const pcm = new Int16Array(bytes.slice().buffer), buf = ctx.createBuffer(1, pcm.length, 16000), out = buf.getChannelData(0);
       for (let i = 0; i < pcm.length; i++) out[i] = pcm[i] / 32768;
-      const src = ctx.createBufferSource(); src.buffer = buf; src.connect(ctx.destination);
+      const src = ctx.createBufferSource(); src.buffer = buf; src.connect(liveGain);
       at = Math.max(at, ctx.currentTime + 0.12); src.start(at); at += buf.duration;
     }
   } catch (_) {}
-  if (liveId === id && ctx === liveCtx) stopLive();
+  if (liveStop === stop) { liveId = liveStop = null; liveNote(); }
 }
+audio.addEventListener("play", () => { if (liveGain) liveGain.gain.value = 0; });    // a recording being played wins over live sound
+audio.addEventListener("pause", () => { if (liveGain) liveGain.gain.value = 1; });
 
 function viewLive(d) {
   const first = !$("live-lines");
@@ -418,13 +431,11 @@ function viewLive(d) {
       <div class="timer" id="timer">0:00 <small>of ${clock(d.limit)}</small></div>
       <div class="progress"><i id="bar"></i></div>
       <div class="go" style="margin-top:14px"><button class="btn ghost" id="listen">Listen live</button>
-        <span class="soft" id="live-note">The caller has joined the room. Listen as they talk, or wait for the recording.</span></div>
+        <span class="soft" id="live-note"></span></div>
       <div class="section"><div class="label">Live transcript</div><div id="live-lines"></div></div>`;
   }
-  if (first) {
-    if (liveId === d.id) { $("listen").textContent = "Stop listening"; $("live-note").textContent = "You are hearing both sides, about half a second behind."; }
-    $("listen").onclick = () => liveId === d.id ? stopLive() : listenLive(d.id);
-  }
+  if (first) $("listen").onclick = () => { if (hearing()) { soundOn = false; stopLive(); } else { soundOn = true; listenLive(d.id); } };
+  liveNote();
   $("timer").innerHTML = `${clock(d.elapsed)} <small>of ${clock(d.limit)}</small>`;
   $("bar").style.width = Math.min(100, 100 * d.elapsed / d.limit) + "%";
   $("live-lines").innerHTML = turnsHtml(d.transcript) || `<p class="soft">Waiting for the first words…</p>`;
@@ -537,11 +548,10 @@ requestAnimationFrame(frame);
 
 async function openCall(id) {
   clearTimeout(viewTimer);
-  if (current !== id) { if (liveId && liveId !== id) stopLive(); current = id; shown = null; $("page").innerHTML = `<p class="soft">Loading…</p>`; refreshList(); }
+  if (current !== id) { current = id; shown = null; $("page").innerHTML = `<p class="soft">Loading…</p>`; refreshList(); }
   let d;
   try { d = await api(`/api/calls/${id}`); } catch (e) { return viewNew("That call could not be found."); }
   if (current !== id) return;
-  if (d.status !== "running" && liveId === id) stopLive();
   if (d.status === "running") viewLive(d);
   else if (d.status === "failed") viewFailed(d);
   else viewReport(d);

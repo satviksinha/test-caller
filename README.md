@@ -18,7 +18,7 @@ Built in a day at JustBuildLah with Gemini 4, 5 December 2026.
 
 It tests an agent from the outside, so it works whatever the agent is built with.
 
-While a call runs you can press "Listen live" and hear both sides, about half a second behind. The caller mixes the two tracks as it goes and the page plays them as they arrive.
+While a call runs you hear both sides live, about half a second behind. Sound starts when you start the calls and follows the queue from one call to the next; a Mute button turns it off. The caller mixes the two tracks as it goes and the page plays them as they arrive.
 
 ## Who should call?
 
