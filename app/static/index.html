@@ -43,6 +43,28 @@
   .call span { display: block; font-size: 14px; color: var(--soft); }
   .call .mono { font-size: 11px; margin-top: 3px; }
   .call .live { color: var(--accent); }
+  .agent { display: block; width: 100%; text-align: left; background: var(--faint); border: 0; border-bottom: 1px solid var(--rule); border-left: 3px solid transparent; padding: 10px 20px 9px 17px; cursor: pointer; }
+  .agent:hover { background: var(--rule); }
+  .agent.on { border-left-color: var(--accent); }
+  .agent b { display: block; font-size: 15px; font-weight: 700; }
+  .agent span { font-size: 11px; color: var(--soft); }
+  .pattern { border-bottom: 1px solid var(--faint); }
+  .pattern > summary { display: grid; grid-template-columns: 92px 1fr; gap: 0 12px; padding: 13px 0; cursor: pointer; list-style: none; }
+  .pattern > summary::-webkit-details-marker { display: none; }
+  .pattern .reach { font: 12px/1.6 var(--mono); font-variant-numeric: tabular-nums; }
+  .pattern .reach i { display: block; height: 4px; background: var(--faint); margin-top: 6px; }
+  .pattern .reach i b { display: block; height: 100%; background: var(--accent); }
+  .pattern h3 { font-size: 17px; margin: 0; font-weight: 600; }
+  .pattern > div { padding: 0 0 10px 104px; }
+  .hit { display: grid; grid-template-columns: 74px 1fr; gap: 0 10px; padding: 9px 0; border-top: 1px solid var(--faint); text-decoration: none; }
+  .hit:hover { background: var(--faint); }
+  .hit .play { font: 12px/1 var(--mono); padding: 6px 8px; border: 1px solid var(--rule); background: #fff; border-radius: 2px; align-self: start; text-align: center; }
+  .hit b { font-weight: 600; }
+  .hit p { margin: 2px 0 0; font-size: 15px; color: var(--soft); }
+  .run { display: grid; grid-template-columns: 1fr auto; gap: 0 16px; padding: 12px 0; border-bottom: 1px solid var(--faint); text-decoration: none; }
+  .run:hover { background: var(--faint); }
+  .run b { font-weight: 600; }
+  .run p { margin: 3px 0 0; font-size: 15px; color: var(--soft); }
   .side details { border-top: 1px solid var(--rule); padding: 12px 20px 16px; font-size: 14px; }
   .side summary { cursor: pointer; font: 11px/1.4 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--soft); }
   .side ol { margin: 8px 0 0; padding-left: 18px; color: var(--soft); }
@@ -193,7 +215,7 @@ const TAIL = " You are the user, never the agent. Speak in short, natural senten
 
 // ---------- sidebar
 
-let calls = [], listTimer = null, current = null, viewTimer = null;
+let calls = [], listTimer = null, current = null, viewTimer = null, currentAgent = null, pendingSeek = null;
 let wasBusy = false, formSync = null;
 let seen = "";   // what the agent shows its users, as a small JPEG
 let plan = [], planFor = null;   // callers Gemini proposed, and which agent they were proposed for
@@ -204,7 +226,9 @@ const withManner = (c) => c.caller + (c.manner && c.manner !== manners[0].label 
 async function refreshList() {
   clearTimeout(listTimer);
   try { calls = await api("/api/calls"); } catch (_) { return; }
-  $("calls").innerHTML = calls.length ? calls.map(c => {
+  const groups = [], byName = {};
+  for (const c of calls) { if (!byName[c.target]) groups.push(byName[c.target] = { name: c.target, calls: [] }); byName[c.target].calls.push(c); }
+  const row = (c) => {
     const when = new Date(c.started * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     let line;
     if (c.status === "running") line = `<span class="mono live">calling now${liveId === c.id && hearing() ? " · sound on" : ""}</span>`;
@@ -213,8 +237,13 @@ async function refreshList() {
     else if (c.status === "failed") line = `<span class="mono live">failed</span>`;
     else if (c.findings == null) line = `<span class="mono">${when} · no report yet</span>`;
     else line = `<span class="mono">${when} · ${clock(c.seconds)} · ${c.findings} ${c.findings === 1 ? "finding" : "findings"}${c.worst != null ? " · slowest " + secs(c.worst) : ""}</span>`;
-    return `<button class="call ${c.id === current ? "on" : ""}" data-id="${esc(c.id)}" ${c.status === "queued" ? "disabled" : ""}><b>${esc(c.target)}</b><span>${esc(withManner(c))}</span>${line}</button>`;
+    return `<button class="call ${c.id === current ? "on" : ""}" data-id="${esc(c.id)}" ${c.status === "queued" ? "disabled" : ""}><b>${esc(withManner(c))}</b>${line}</button>`;
+  };
+  $("calls").innerHTML = groups.length ? groups.map(g => {
+    const found = g.calls.reduce((n, c) => n + (c.findings || 0), 0);
+    return `<button class="agent ${g.name === currentAgent ? "on" : ""}" data-agent="${esc(g.name)}"><b>${esc(g.name)}</b><span class="mono">${g.calls.length} ${g.calls.length === 1 ? "call" : "calls"} · ${found} findings · see all</span></button>` + g.calls.map(row).join("");
   }).join("") : `<p class="soft" style="padding:4px 20px">No calls yet. Start one with the demo agent, which needs no setup.</p>`;
+  $("calls").querySelectorAll(".agent").forEach(b => b.onclick = () => { location.hash = "#agent/" + encodeURIComponent(b.dataset.agent); });
   $("calls").querySelectorAll(".call").forEach(b => b.onclick = () => { location.hash = "#call/" + b.dataset.id; });
   const onCall = calls.find(c => c.status === "running");
   if (soundOn && onCall && liveId !== onCall.id && liveCtx) listenLive(onCall.id);   // follow the queue from one call to the next
@@ -376,7 +405,7 @@ function turnsHtml(turns) {
 function headHtml(d, kicker) {
   const c = calls.find(x => x.id === d.id);
   const when = c ? new Date(c.started * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
-  return `<div class="label">${kicker}</div><h2>${esc(d.target)}</h2>
+  return `<div class="label">${kicker} · <a href="#agent/${encodeURIComponent(d.target)}">all calls to this agent</a></div><h2>${esc(d.target)}</h2>
     <div class="mono soft" style="font-size:13px">Caller: ${esc(withManner({ caller: d.caller || "Custom caller", manner: d.manner }))}${d.seconds ? " · " + clock(d.seconds) : ""}${when ? " · " + when : ""}</div>`;
 }
 
@@ -554,16 +583,61 @@ async function openCall(id) {
   if (current !== id) return;
   if (d.status === "running") viewLive(d);
   else if (d.status === "failed") viewFailed(d);
-  else viewReport(d);
+  else {
+    viewReport(d);
+    if (pendingSeek && d.report) { const [t, end] = pendingSeek; pendingSeek = null; seekPlay(t, end); }
+  }
   if (d.status === "running" || d.status === "scoring") viewTimer = setTimeout(() => openCall(id), 1000);
   else if (calls.some(c => c.id === id && c.status !== d.status)) refreshList();
 }
 
+function seekPlay(t, end) {
+  const go = () => { audio.currentTime = Math.max(0, t - 1.5); stopAt = end != null ? end + 0.8 : null; audio.play().catch(() => {}); };
+  audio.readyState >= 1 ? go() : audio.addEventListener("loadedmetadata", go, { once: true });
+}
+
+// ---------- one agent: every call and finding together
+
+async function viewAgent(name) {
+  current = null; shown = null; currentAgent = name; stopPlayback();
+  refreshList();
+  $("page").innerHTML = `<p class="soft">Loading…</p>`;
+  let a;
+  try { a = await api(`/api/agents/summary?name=${encodeURIComponent(name)}`); } catch (e) { return viewNew("No calls to that agent yet."); }
+  if (currentAgent !== name) return;
+  const n = a.numbers, byKind = {};
+  a.findings.forEach(f => (byKind[f.kind] = byKind[f.kind] || []).push(f));
+  const at = (f) => `#call/${encodeURIComponent(f.call_id)}@${f.start},${f.end}`;
+  const when = (t) => new Date(t * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  $("page").innerHTML = `
+    <div class="label">Voice agent</div><h2>${esc(a.target)}</h2>
+    <div class="mono soft" style="font-size:13px">${n.calls} ${n.calls === 1 ? "call" : "calls"} · ${n.minutes} minutes on the line · ${n.findings} findings</div>
+    <div class="numbers">
+      <div><b>${secs(n.reply_delay_median)}</b><span>typical reply delay, across ${n.reported} ${n.reported === 1 ? "call" : "calls"}</span></div>
+      <div><b>${secs(n.reply_delay_worst)}</b><span>slowest reply in any call</span></div>
+      <div><b>${n.talk_over_count}</b><span>times both talked at once${n.talk_over_count ? ", " + secs(n.talk_over_seconds) + " in all" : ""}</span></div>
+      <div><b>${secs(n.first_word)}</b><span>typical wait for the agent's first word</span></div>
+    </div>
+    <div class="section"><div class="label">What keeps going wrong <i>${a.patterns.length}</i></div>
+      ${a.patterns.length ? a.patterns.map(p => `<details class="pattern"><summary>
+          <span class="reach">${p.calls} of ${n.reported} calls<i><b style="width:${100 * p.calls / Math.max(1, n.reported)}%"></b></i></span>
+          <div><h3>${esc(p.label)}</h3><div class="tags" style="font:11px/1.6 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--soft)"><span style="${p.severity === "high" ? "color:var(--accent);font-weight:700" : ""}">${p.severity}</span> · ${p.count} ${p.count === 1 ? "time" : "times"} · ${p.source === "measured" ? "measured from the audio" : "heard by Gemini"}</div></div></summary>
+        <div>${(byKind[p.kind] || []).map(f => `<a class="hit" href="${at(f)}"><span class="play">&#9654; ${clock(f.start)}</span>
+          <span><b>${esc(f.title)}</b> <span class="mono soft" style="font-size:12px">${esc(withManner(f))}</span><p>${esc(f.detail)}</p></span></a>`).join("")}</div></details>`).join("")
+        : `<p class="soft">No faults found on any call yet.</p>`}
+    </div>
+    <div class="section"><div class="label">Calls <i>${n.calls}</i></div>
+      ${a.runs.map(r => `<a class="run" href="#call/${encodeURIComponent(r.id)}"><span><b>${esc(withManner(r))}</b>${r.summary ? `<p>${esc(r.summary)}</p>` : r.report ? "" : `<p>No report yet.</p>`}</span>
+        <span class="mono soft" style="font-size:12px;text-align:right">${when(r.started)}${r.report ? `<br>${r.findings} ${r.findings === 1 ? "finding" : "findings"} · slowest ${secs(r.worst)}` : ""}</span></a>`).join("")}
+    </div>`;
+}
+
 function route() {
   clearTimeout(viewTimer);
-  const m = location.hash.match(/^#call\/(.+)$/);
-  if (m) openCall(decodeURIComponent(m[1]));
-  else { current = null; shown = null; refreshList(); viewNew(); }
+  const m = location.hash.match(/^#call\/([^@]+)(?:@([\d.]+)(?:,([\d.]+))?)?$/), g = location.hash.match(/^#agent\/(.+)$/);
+  if (m) { currentAgent = null; pendingSeek = m[2] ? [Number(m[2]), m[3] ? Number(m[3]) : null] : null; openCall(decodeURIComponent(m[1])); }
+  else if (g) viewAgent(decodeURIComponent(g[1]));
+  else { current = null; currentAgent = null; shown = null; refreshList(); viewNew(); }
 }
 $("new-btn").onclick = () => { location.hash = "#new"; if (!current) viewNew(); };
 window.addEventListener("hashchange", route);

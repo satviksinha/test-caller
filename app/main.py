@@ -201,6 +201,15 @@ def defaults() -> dict:
     return {"brief": calls.DEFAULT_BRIEF, "manners": calls.describe_all()}
 
 
+@app.get("/api/agents/summary")
+async def agent_summary(name: str) -> dict:
+    """All calls to one agent, with their findings pooled and grouped."""
+    summary = await asyncio.to_thread(calls.agent_summary, name)
+    if not summary["runs"]:
+        raise HTTPException(404, "No calls to that agent yet.")
+    return summary
+
+
 @app.get("/api/calls/{call_id}")
 def get_call(call_id: str) -> dict:
     if "/" in call_id or ".." in call_id:

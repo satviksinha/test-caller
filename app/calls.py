@@ -21,7 +21,7 @@ queue: list[dict] = []  # calls waiting their turn, in order
 def _headline(call_id: str) -> dict:
     """What the call list shows for a finished call."""
     meta = store.read_json(call_id, "meta.json") or {
-        "target": "Stand-in clinic agent" if call_id.startswith("selftest") else "Your agent"
+        "target": "Demo clinic agent" if call_id.startswith("selftest") else "Your agent"
     }
     report = store.read_json(call_id, "report.json")
     line = {
@@ -33,6 +33,66 @@ def _headline(call_id: str) -> dict:
         numbers = report["numbers"]
         line.update(findings=len(report["findings"]), worst=numbers["reply_delay_worst"], seconds=numbers["call_seconds"])
     return line
+
+
+KINDS = {
+    "slow_reply": "Slow to reply", "kept_talking": "Kept talking after being cut in on", "talked_over": "Talked over the caller",
+    "dead_air": "Long silences", "misheard": "Misheard the caller", "ignored_information": "Ignored what the caller said",
+    "repeated_question": "Asked again for something it was given", "wrong_answer": "Wrong answers", "confusing": "Confusing replies",
+    "broke_its_rules": "Broke its own rules", "tone": "Tone did not fit the caller", "off_task": "Drifted off the task", "other": "Other",
+}
+RANK = {"high": 0, "medium": 1, "low": 2}
+
+
+def agent_summary(target: str) -> dict:
+    """Every finished call to one agent, its findings pooled and grouped by what went wrong."""
+    runs, findings = [], []
+    for call_id, saved in store.all_calls().items():
+        if _headline(call_id)["target"] != target:
+            continue
+        meta = store.read_json(call_id, "meta.json") or {}
+        report = store.read_json(call_id, "report.json")
+        caller = meta.get("caller") or ("Impatient patient" if call_id.startswith("selftest") else "Custom caller")
+        run = {"id": call_id, "started": saved, "caller": caller, "manner": meta.get("manner"), "report": bool(report)}
+        if report:
+            n = report["numbers"]
+            run.update(findings=len(report["findings"]), summary=report.get("summary"), seconds=n["call_seconds"],
+                       median=n["reply_delay_median"], worst=n["reply_delay_worst"], first_word=n["first_word"],
+                       talk_over=n["talk_over_count"], talk_over_seconds=n["talk_over_seconds"])
+            for f in report["findings"]:
+                findings.append({**f, "call_id": call_id, "caller": caller, "manner": meta.get("manner"), "started": saved})
+        runs.append(run)
+    runs.sort(key=lambda r: r["started"], reverse=True)
+    scored = [r for r in runs if r["report"]]
+
+    def middle(values):
+        values = sorted(v for v in values if v is not None)
+        return values[len(values) // 2] if values else None
+
+    patterns: dict[str, dict] = {}
+    for f in findings:
+        p = patterns.setdefault(f["kind"], {"kind": f["kind"], "label": KINDS.get(f["kind"], f["kind"].replace("_", " ").capitalize()),
+                                            "source": f["source"], "count": 0, "calls": set(), "severity": "low"})
+        p["count"] += 1
+        p["calls"].add(f["call_id"])
+        if RANK.get(f["severity"], 1) < RANK[p["severity"]]:
+            p["severity"] = f["severity"]
+    grouped = sorted(patterns.values(), key=lambda p: (-len(p["calls"]), RANK[p["severity"]], -p["count"]))
+    for p in grouped:
+        p["calls"] = len(p["calls"])
+    findings.sort(key=lambda f: (RANK.get(f["severity"], 1), -f["started"], f["start"]))
+    return {
+        "target": target, "runs": runs, "findings": findings, "patterns": grouped,
+        "numbers": {
+            "calls": len(runs), "reported": len(scored), "findings": len(findings),
+            "reply_delay_median": middle(r["median"] for r in scored),
+            "reply_delay_worst": max((r["worst"] for r in scored if r["worst"] is not None), default=None),
+            "first_word": middle(r["first_word"] for r in scored),
+            "talk_over_count": sum(r["talk_over"] for r in scored),
+            "talk_over_seconds": round(sum(r["talk_over_seconds"] for r in scored), 1),
+            "minutes": round(sum(r["seconds"] for r in scored) / 60, 1),
+        },
+    }
 
 
 def list_calls() -> list[dict]:
