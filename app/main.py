@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -40,6 +41,9 @@ def list_calls() -> list[dict]:
 @app.post("/api/calls/selftest")
 async def start_selftest() -> dict:
     """Start a 40-second call between the caller and the stand-in clinic agent."""
+    missing = [k for k in ("GEMINI_API_KEY", "LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET") if not os.environ.get(k)]
+    if missing:
+        raise HTTPException(503, "This server is missing settings for the stand-in call: " + ", ".join(missing))
     if calls.busy():
         raise HTTPException(409, "A call is already running. Wait for it to finish.")
     return {"id": calls.start_selftest()}
