@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Test Caller</title>
+<style>
+  :root {
+    --bg: #fafaf7; --ink: #1c1c1a; --soft: #6b6a64; --line: #dddbd2; --panel: #ffffff;
+    --caller: #c2410c; --agent: #1d4ed8; --gap: #8a8880;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --ink: #ecebe6; --soft: #a09e96; --line: #33322e; --panel: #1f1f1d;
+            --caller: #fb923c; --agent: #7aa2ff; --gap: #8a8880; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 32px 16px 80px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--soft); margin: 36px 0 10px; font-weight: 600; }
+  p { margin: 0 0 10px; }
+  .soft { color: var(--soft); }
+  .how { display: grid; grid-template-columns: 1fr auto 1fr auto 1fr; gap: 10px; align-items: stretch; }
+  .box { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; }
+  .box b { display: block; }
+  .box.caller { border-left: 4px solid var(--caller); }
+  .box.agent { border-left: 4px solid var(--agent); }
+  .arrow { align-self: center; color: var(--soft); font-size: 13px; text-align: center; white-space: nowrap; }
+  button { font: inherit; padding: 9px 16px; border-radius: 6px; border: 1px solid var(--ink); background: var(--ink); color: var(--bg); cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  .row { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  select { font: inherit; padding: 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+  .bar-wrap { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 10px; }
+  .bar { height: 100%; width: 0; background: var(--ink); transition: width 1s linear; }
+  .timeline { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 14px 14px 46px 78px; cursor: pointer; user-select: none; }
+  .lane { position: relative; height: 30px; margin: 6px 0; }
+  .lane-name { position: absolute; left: -64px; top: 5px; font-size: 13px; color: var(--soft); }
+  .span { position: absolute; top: 0; height: 100%; border-radius: 3px; min-width: 2px; }
+  .lane.caller .span { background: var(--caller); }
+  .lane.agent .span { background: var(--agent); }
+  .gap { position: absolute; top: 36px; font-size: 11px; font-weight: 600; color: var(--gap); transform: translateX(-50%); white-space: nowrap; }
+  .gap::before { content: ""; position: absolute; left: 50%; top: -22px; height: 20px; border-left: 1px dashed var(--gap); }
+  .ticks { position: absolute; left: 78px; right: 14px; bottom: 4px; height: 16px; font-size: 11px; color: var(--soft); }
+  .ticks span { position: absolute; transform: translateX(-50%); }
+  .playhead { position: absolute; top: 8px; bottom: 42px; width: 2px; background: var(--ink); pointer-events: none; left: 78px; }
+  audio { width: 100%; margin-top: 12px; }
+  .turn { display: grid; grid-template-columns: 78px 1fr; gap: 0 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .turn .who { font-size: 13px; font-weight: 600; }
+  .turn.caller .who { color: var(--caller); }
+  .turn.other .who { color: var(--agent); }
+  .turn.event { color: var(--soft); font-style: italic; }
+  details { margin-top: 8px; }
+  summary { cursor: pointer; color: var(--soft); }
+  pre { white-space: pre-wrap; font: 13px/1.5 ui-monospace, monospace; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin: 8px 0; }
+  .error { color: #b91c1c; }
+  @media (max-width: 640px) { .how { grid-template-columns: 1fr; } .arrow { transform: rotate(90deg); } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Test Caller</h1>
+  <p class="soft">A Gemini voice phones a voice agent as a difficult person, and both sides are recorded so the agent's mistakes can be measured.</p>
+
+  <h2>What happens in a call</h2>
+  <div class="how">
+    <div class="box caller"><b>Test caller</b><span class="soft">Gemini live voice (gemini-4-live) playing a person we describe. This is the thing we are building.</span></div>
+    <div class="arrow">speaks &rarr;<br>&larr; hears</div>
+    <div class="box"><b>LiveKit room</b><span class="soft">The call itself. Both sides join it like a normal phone or video call.</span></div>
+    <div class="arrow">&larr; speaks<br>hears &rarr;</div>
+    <div class="box agent"><b>Agent under test</b><span class="soft">For now a stand-in: a second Gemini voice playing a clinic booking assistant. Later, your real agent.</span></div>
+  </div>
+
+  <h2>Run one</h2>
+  <div class="row">
+    <button id="run">Run a 40-second test call</button>
+    <span id="status" class="soft">Starts a real call. You can't hear it live yet. The recording appears when it ends.</span>
+  </div>
+  <div class="bar-wrap" id="barwrap" hidden><div class="bar" id="bar"></div></div>
+
+  <h2>Calls</h2>
+  <div class="row">
+    <select id="picker"></select>
+    <span id="meta" class="soft"></span>
+  </div>
+
+  <div id="call" hidden>
+    <h2>Who spoke when</h2>
+    <div class="timeline" id="timeline">
+      <div class="lane caller" id="lane-caller"><span class="lane-name">Caller</span></div>
+      <div class="lane agent" id="lane-agent"><span class="lane-name">Agent</span></div>
+      <div class="ticks" id="ticks"></div>
+      <div class="playhead" id="playhead"></div>
+    </div>
+    <p class="soft" style="margin-top:8px">Numbers under the lanes are how long the agent took to reply after the caller stopped. Click anywhere to jump there. With headphones, the caller is in your left ear and the agent in your right.</p>
+    <audio id="audio" controls preload="auto"></audio>
+  </div>
+
+  <h2 id="t-head" hidden>What was said</h2>
+  <div id="transcript"></div>
+
+  <div id="briefs" hidden>
+    <h2>What each side was told</h2>
+    <details><summary>Caller's instructions</summary><pre id="caller-brief"></pre></details>
+    <details><summary>Stand-in agent's instructions</summary><pre id="agent-brief"></pre></details>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let current = null, poll = null;
+
+async function getJSON(url, opts) { const r = await fetch(url, opts); if (!r.ok) throw new Error(await r.text()); return r.json(); }
+
+async function loadList(selectId) {
+  const calls = await getJSON("/api/calls");
+  $("picker").innerHTML = calls.length
+    ? calls.map(c => `<option value="${c.id}">${new Date(c.started * 1000).toLocaleTimeString()} · ${c.status}</option>`).join("")
+    : "<option>No calls yet</option>";
+  const pick = selectId || (calls[0] && calls[0].id);
+  if (pick) { $("picker").value = pick; await show(pick); }
+}
+
+function renderTranscript(turns) {
+  $("t-head").hidden = !turns.length;
+  $("transcript").innerHTML = turns.map(t => t.event
+    ? `<div class="turn event"><span></span><span>Caller was ${t.event} at ${t.t}s</span></div>`
+    : `<div class="turn ${t.who}"><span class="who">${t.who === "caller" ? "Caller" : "Agent"}</span><span>${escapeHtml(t.text)}</span></div>`
+  ).join("");
+}
+const escapeHtml = (s) => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+
+function renderTimeline(d) {
+  const pct = (s) => (100 * s / d.seconds) + "%";
+  for (const [lane, spans] of [["lane-caller", d.caller_spans], ["lane-agent", d.agent_spans]]) {
+    const el = $(lane);
+    el.querySelectorAll(".span,.gap").forEach(n => n.remove());
+    for (const [a, b] of spans) {
+      const s = document.createElement("div");
+      s.className = "span"; s.style.left = pct(a); s.style.width = pct(b - a);
+      s.title = `${a.toFixed(1)}s to ${b.toFixed(1)}s`;
+      el.appendChild(s);
+    }
+  }
+  // Reply delay: from the end of each caller span to the next agent span.
+  for (const [, end] of d.caller_spans) {
+    const next = d.agent_spans.find(([a]) => a >= end);
+    if (!next) continue;
+    const g = document.createElement("div");
+    g.className = "gap"; g.style.left = pct((end + next[0]) / 2);
+    g.textContent = (next[0] - end).toFixed(1) + " s";
+    $("lane-agent").appendChild(g);
+  }
+  const step = d.seconds > 90 ? 20 : d.seconds > 45 ? 10 : 5;
+  let ticks = "";
+  for (let s = 0; s <= d.seconds; s += step) ticks += `<span style="left:${pct(s)}">${s}s</span>`;
+  $("ticks").innerHTML = ticks;
+}
+
+async function show(id) {
+  current = id;
+  const d = await getJSON(`/api/calls/${id}`);
+  $("caller-brief").textContent = d.caller_brief; $("agent-brief").textContent = d.agent_brief;
+  $("briefs").hidden = false;
+  renderTranscript(d.transcript);
+  if (d.status === "done") {
+    $("call").hidden = false;
+    $("meta").textContent = `${d.seconds} seconds`;
+    renderTimeline(d);
+    $("audio").src = `/api/calls/${id}/audio`;
+    $("audio").dataset.seconds = d.seconds;
+  } else {
+    $("call").hidden = true;
+    $("meta").textContent = d.status;
+  }
+  return d;
+}
+
+$("picker").onchange = (e) => show(e.target.value);
+
+$("run").onclick = async () => {
+  $("run").disabled = true;
+  let id;
+  try { ({ id } = await getJSON("/api/calls/selftest", { method: "POST" })); }
+  catch (e) { $("status").innerHTML = `<span class="error">Could not start: ${escapeHtml(e.message)}</span>`; $("run").disabled = false; return; }
+  $("barwrap").hidden = false; $("bar").style.width = "0";
+  await loadList(id);
+  poll = setInterval(async () => {
+    const d = await show(id);
+    if (d.status === "running") {
+      $("status").textContent = `Call in progress: ${Math.round(d.elapsed)} of about ${d.limit + 5} seconds. The transcript below fills in as they talk.`;
+      $("bar").style.width = Math.min(100, 100 * d.elapsed / (d.limit + 5)) + "%";
+    } else {
+      clearInterval(poll); $("run").disabled = false; $("barwrap").hidden = true;
+      $("status").innerHTML = d.status === "done" ? "Call finished. Press play below." : `<span class="error">Call failed: ${escapeHtml(d.error || "unknown")}</span>`;
+      await loadList(id);
+    }
+  }, 1000);
+};
+
+// Playhead follows the audio. Clicking the timeline seeks.
+const audio = $("audio"), tl = $("timeline");
+function laneBox() { const r = $("lane-caller").getBoundingClientRect(), t = tl.getBoundingClientRect(); return { left: r.left - t.left, width: r.width, absLeft: r.left }; }
+function tick() {
+  const secs = parseFloat(audio.dataset.seconds || "0");
+  if (secs) { const b = laneBox(); $("playhead").style.left = (b.left + b.width * Math.min(1, audio.currentTime / secs)) + "px"; }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+tl.onclick = (e) => {
+  const secs = parseFloat(audio.dataset.seconds || "0"); if (!secs) return;
+  const b = laneBox();
+  audio.currentTime = Math.max(0, Math.min(1, (e.clientX - b.absLeft) / b.width)) * secs;
+  audio.play();
+};
+
+loadList();
+</script>
+</body>
+</html>
