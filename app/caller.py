@@ -15,6 +15,7 @@ import numpy as np
 from google import genai
 from google.genai import types
 
+from app import audio
 from app.manners import MANNERS, Manner
 from app.transport import HEAR_RATE, SPEAK_RATE, LiveKitTransport, Transport
 
@@ -40,6 +41,18 @@ class Track:
                 continue
             kept.append((start, data[: sample - start]))
         self.chunks = kept
+
+    def window(self, start: float, end: float) -> np.ndarray:
+        """The audio between two moments of the call, with silence where nothing was said."""
+        a, b = int(start * self.rate), int(end * self.rate)
+        out = np.zeros(max(b - a, 0), dtype=np.int16)
+        for at, data in reversed(self.chunks):
+            if at + len(data) < a - self.rate:  # chunks are in order, so everything earlier is older still
+                break
+            lo, hi = max(at, a), min(at + len(data), b)
+            if lo < hi:
+                out[lo - a : hi - a] = data[lo - at : hi - at]
+        return out
 
     def render(self, total_seconds: float) -> np.ndarray:
         out = np.zeros(int(total_seconds * self.rate) + 1, dtype=np.int16)
@@ -82,6 +95,7 @@ async def run_call(
     hello_after: float | None = 6,
     manner: Manner | None = None,
     sees: bytes | None = None,
+    on_audio=None,
 ) -> CallResult:
     """Talk until the time limit or until the other side leaves, and save both sides.
 
@@ -92,6 +106,8 @@ async def run_call(
     hello, as a person would. `manner` is a difficult way of speaking, done by
     changing what the model hears and how its voice goes out. `sees` is a JPEG of
     what the agent shows its users, handed to the caller so it can talk about it.
+    `on_audio` is called with both sides mixed, 16 kHz mono, a little behind the call,
+    so someone can listen while it runs.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     manner = manner or MANNERS["plain"]
@@ -231,7 +247,24 @@ async def run_call(
                 ]),
                 turn_complete=False,
             )
+        async def relay() -> None:
+            """Both sides, mixed as the call goes. It runs 0.4 s behind so speech queued ahead is in place."""
+            sent = 0.0
+            while True:
+                await asyncio.sleep(0.1)
+                upto = now() - 0.4
+                if upto - sent < 0.1:
+                    continue
+                theirs = heard.window(sent, upto)
+                ours = audio.resample(spoke.window(sent, upto), SPEAK_RATE, HEAR_RATE)
+                n = min(len(theirs), len(ours))
+                mix = np.clip(theirs[:n].astype(np.int32) + ours[:n], -32768, 32767).astype(np.int16)
+                sent = upto
+                on_audio(mix.tobytes())
+
         tasks = [asyncio.create_task(listen()), asyncio.create_task(speak())]
+        if on_audio:
+            tasks.append(asyncio.create_task(relay()))
         if opening_cue:
             await session.send_realtime_input(text=opening_cue)
         said_hello = False

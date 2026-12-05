@@ -18,6 +18,8 @@ Built in a day at JustBuildLah with Gemini 4, 5 December 2026.
 
 It tests an agent from the outside, so it works whatever the agent is built with.
 
+While a call runs you can press "Listen live" and hear both sides, about half a second behind. The caller mixes the two tracks as it goes and the page plays them as they arrive.
+
 ## Who should call?
 
 Gemini plans the callers. `gemini-4-hydrogen` reads what the agent is for and, if you paste them, the agent's own instructions. It proposes three callers, each a person who would really use the agent and each aimed at a different weak spot: a rule the agent must keep, a detail it has to collect, a kind of person it serves. Every proposal says what it is looking for. You can change any of them, leave one out, or add a caller of your own. Then one click runs them one after another and each call gets its own report.

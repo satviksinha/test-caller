@@ -184,8 +184,16 @@ async def _drain() -> None:
 
 
 def _start(call_id: str, seconds: float, meta: dict, make_call, sees: bytes | None = None) -> str:
-    state = {"status": "running", "started": time.time(), "seconds": seconds, "lines": [], "meta": meta}
+    state = {"status": "running", "started": time.time(), "seconds": seconds, "lines": [], "meta": meta, "listeners": set()}
     running[call_id] = state
+
+    def feed(chunk: bytes | None) -> None:
+        """Hand the call's sound to whoever is listening live. A slow listener misses a piece, the call never waits."""
+        for q in list(state["listeners"]):
+            try:
+                q.put_nowait(chunk)
+            except asyncio.QueueFull:
+                pass
 
     async def go() -> None:
         try:
@@ -193,7 +201,10 @@ def _start(call_id: str, seconds: float, meta: dict, make_call, sees: bytes | No
             if sees:
                 folder.mkdir(parents=True, exist_ok=True)
                 (folder / "seen.jpg").write_bytes(sees)
-            await make_call(folder, state["lines"])
+            try:
+                await make_call(folder, state["lines"], feed)
+            finally:
+                feed(None)  # tells live listeners the call is over
             (folder / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
             audio.mix_stereo(folder / "caller-spoke.wav", folder / "caller-heard.wav", folder / "both.wav")
             state["status"] = "scoring"
@@ -215,7 +226,7 @@ def start_selftest(seconds: float = 40, brief: str = "", caller: str = "", manne
     }
     return _start(
         call_id, seconds, meta,
-        lambda folder, lines: run_selftest(call_id, folder, seconds, live_lines=lines, caller_brief=brief, manner=manner),
+        lambda folder, lines, feed: run_selftest(call_id, folder, seconds, live_lines=lines, caller_brief=brief, manner=manner, on_audio=feed),
     )
 
 
@@ -232,9 +243,9 @@ def start_call(
     }
     return _start(
         call_id, seconds, meta,
-        lambda folder, lines: run_call(
+        lambda folder, lines, feed: run_call(
             api_key=api_key, instructions=brief, out_dir=folder, url=url, token=token,
-            max_seconds=seconds, voice="Puck", live_lines=lines, manner=manner, sees=sees,
+            max_seconds=seconds, voice="Puck", live_lines=lines, manner=manner, sees=sees, on_audio=feed,
         ),
         sees,
     )

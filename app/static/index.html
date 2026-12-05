@@ -224,7 +224,7 @@ async function refreshList() {
 // ---------- new call
 
 function viewNew(message) {
-  current = null; stopPlayback();
+  current = null; stopPlayback(); stopLive();
   const busy = () => calls.some(inFlight);
   $("page").innerHTML = `
     <div class="label">New test</div>
@@ -377,14 +377,53 @@ function headHtml(d, kicker) {
     <div class="mono soft" style="font-size:13px">Caller: ${esc(withManner({ caller: d.caller || "Custom caller", manner: d.manner }))}${d.seconds ? " · " + clock(d.seconds) : ""}${when ? " · " + when : ""}</div>`;
 }
 
+// The call's sound while it runs. The server sends both sides mixed as raw 16 kHz samples.
+let liveId = null, liveCtx = null, liveStop = null;
+function stopLive() {
+  if (liveStop) liveStop.abort();
+  if (liveCtx) liveCtx.close();
+  liveId = liveCtx = liveStop = null;
+  if ($("listen")) { $("listen").textContent = "Listen live"; $("live-note").textContent = "Stopped listening. The recording appears when the call ends."; }
+}
+async function listenLive(id) {
+  stopLive();
+  liveId = id; liveCtx = new AudioContext(); liveStop = new AbortController();
+  const ctx = liveCtx;
+  $("listen").textContent = "Stop listening"; $("live-note").textContent = "You are hearing both sides, about half a second behind.";
+  try {
+    const res = await fetch(`/api/calls/${id}/live`, { signal: liveStop.signal });
+    if (!res.ok) throw new Error("not running");
+    const reader = res.body.getReader();
+    let at = 0, odd = null;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      let bytes = value;
+      if (odd !== null) { bytes = new Uint8Array(value.length + 1); bytes[0] = odd; bytes.set(value, 1); odd = null; }
+      if (bytes.length % 2) { odd = bytes[bytes.length - 1]; bytes = bytes.subarray(0, bytes.length - 1); }
+      if (!bytes.length) continue;
+      const pcm = new Int16Array(bytes.slice().buffer), buf = ctx.createBuffer(1, pcm.length, 16000), out = buf.getChannelData(0);
+      for (let i = 0; i < pcm.length; i++) out[i] = pcm[i] / 32768;
+      const src = ctx.createBufferSource(); src.buffer = buf; src.connect(ctx.destination);
+      at = Math.max(at, ctx.currentTime + 0.12); src.start(at); at += buf.duration;
+    }
+  } catch (_) {}
+  if (liveId === id && ctx === liveCtx) stopLive();
+}
+
 function viewLive(d) {
   const first = !$("live-lines");
   if (first) {
     $("page").innerHTML = `${headHtml(d, "Call in progress")}
       <div class="timer" id="timer">0:00 <small>of ${clock(d.limit)}</small></div>
       <div class="progress"><i id="bar"></i></div>
-      <p class="soft" id="live-note" style="margin-top:12px">The caller has joined the room. You can't hear the call yet; the recording appears when it ends.</p>
+      <div class="go" style="margin-top:14px"><button class="btn ghost" id="listen">Listen live</button>
+        <span class="soft" id="live-note">The caller has joined the room. Listen as they talk, or wait for the recording.</span></div>
       <div class="section"><div class="label">Live transcript</div><div id="live-lines"></div></div>`;
+  }
+  if (first) {
+    if (liveId === d.id) { $("listen").textContent = "Stop listening"; $("live-note").textContent = "You are hearing both sides, about half a second behind."; }
+    $("listen").onclick = () => liveId === d.id ? stopLive() : listenLive(d.id);
   }
   $("timer").innerHTML = `${clock(d.elapsed)} <small>of ${clock(d.limit)}</small>`;
   $("bar").style.width = Math.min(100, 100 * d.elapsed / d.limit) + "%";
@@ -498,10 +537,11 @@ requestAnimationFrame(frame);
 
 async function openCall(id) {
   clearTimeout(viewTimer);
-  if (current !== id) { current = id; shown = null; $("page").innerHTML = `<p class="soft">Loading…</p>`; refreshList(); }
+  if (current !== id) { if (liveId && liveId !== id) stopLive(); current = id; shown = null; $("page").innerHTML = `<p class="soft">Loading…</p>`; refreshList(); }
   let d;
   try { d = await api(`/api/calls/${id}`); } catch (e) { return viewNew("That call could not be found."); }
   if (current !== id) return;
+  if (d.status !== "running" && liveId === id) stopLive();
   if (d.status === "running") viewLive(d);
   else if (d.status === "failed") viewFailed(d);
   else viewReport(d);

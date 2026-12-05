@@ -5,7 +5,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -220,6 +220,27 @@ async def make_report(call_id: str) -> dict:
         return await asyncio.to_thread(calls.build_report, call_id)
     except FileNotFoundError:
         raise HTTPException(404, "no such call") from None
+
+
+@app.get("/api/calls/{call_id}/live")
+async def live_audio(call_id: str) -> StreamingResponse:
+    """The call's sound while it runs: both sides mixed, raw 16 kHz mono 16-bit, about half a second behind."""
+    state = calls.running.get(call_id)
+    if not state or state["status"] != "running" or "listeners" not in state:
+        raise HTTPException(404, "That call is not running.")
+    if len(state["listeners"]) >= 8:
+        raise HTTPException(429, "Too many people are listening to this call.")
+    q: asyncio.Queue = asyncio.Queue(maxsize=100)
+    state["listeners"].add(q)
+
+    async def stream():
+        try:
+            while (chunk := await q.get()) is not None:
+                yield chunk
+        finally:
+            state["listeners"].discard(q)
+
+    return StreamingResponse(stream(), media_type="application/octet-stream", headers={"cache-control": "no-store", "x-accel-buffering": "no"})
 
 
 @app.get("/api/calls/{call_id}/audio")
