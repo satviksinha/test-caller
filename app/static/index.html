@@ -53,6 +53,24 @@
   summary { cursor: pointer; color: var(--soft); }
   pre { white-space: pre-wrap; font: 13px/1.5 ui-monospace, monospace; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin: 8px 0; }
   .error { color: #b91c1c; }
+  .numbers { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+  .numbers > div { padding: 12px 14px; border-left: 1px solid var(--line); }
+  .numbers > div:first-child { border-left: 0; }
+  .numbers b { display: block; font-size: 24px; font-variant-numeric: tabular-nums; line-height: 1.2; }
+  .numbers span { font-size: 12px; color: var(--soft); }
+  .summary { margin: 14px 0 6px; }
+  .finding { display: grid; grid-template-columns: 78px 1fr; gap: 0 8px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .finding button { padding: 4px 8px; font-size: 13px; background: transparent; color: var(--ink); border-color: var(--line); align-self: start; font-variant-numeric: tabular-nums; }
+  .finding .title { font-weight: 600; }
+  .finding .tags { font-size: 12px; color: var(--soft); margin-top: 2px; }
+  .sev-high { color: #b91c1c; } .sev-medium { color: #b45309; } .sev-low { color: var(--soft); }
+  @media (prefers-color-scheme: dark) { .sev-high { color: #f87171; } .sev-medium { color: #fbbf24; } }
+  .finding blockquote { margin: 6px 0 0; padding-left: 10px; border-left: 2px solid var(--line); color: var(--soft); }
+  .well { margin: 10px 0 0; padding-left: 18px; color: var(--soft); }
+  .marks { position: absolute; left: 78px; right: 14px; top: 14px; height: 84px; pointer-events: none; }
+  .both { position: absolute; top: 0; height: 100%; background: repeating-linear-gradient(45deg, transparent 0 4px, color-mix(in srgb, var(--ink) 35%, transparent) 4px 6px); border-radius: 3px; }
+  .mark { position: absolute; top: -6px; width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 7px solid var(--ink); transform: translateX(-5px); }
+  @media (max-width: 640px) { .numbers { grid-template-columns: repeat(2, 1fr); } .numbers > div:nth-child(3) { border-left: 0; } }
   .form label { display: block; font-size: 13px; color: var(--soft); margin-bottom: 10px; }
   .form input, .form textarea { display: block; width: 100%; margin-top: 4px; font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
   .form label.inline { display: flex; align-items: center; gap: 6px; margin: 0; }
@@ -98,14 +116,17 @@
   </div>
 
   <div id="call" hidden>
+    <h2>Report</h2>
+    <div id="report"></div>
     <h2>Who spoke when</h2>
     <div class="timeline" id="timeline">
       <div class="lane caller" id="lane-caller"><span class="lane-name">Caller</span></div>
       <div class="lane agent" id="lane-agent"><span class="lane-name">Agent</span></div>
+      <div class="marks" id="marks"></div>
       <div class="ticks" id="ticks"></div>
       <div class="playhead" id="playhead"></div>
     </div>
-    <p class="soft" style="margin-top:8px">Numbers under the lanes are how long the agent took to reply after the caller stopped. Click anywhere to jump there. With headphones, the caller is in your left ear and the agent in your right.</p>
+    <p class="soft" style="margin-top:8px">Numbers under the lanes are how long the agent took to reply after the caller stopped. Striped bands are both sides talking at once. Click anywhere to jump there. With headphones, the caller is in your left ear and the agent in your right.</p>
     <audio id="audio" controls preload="auto"></audio>
   </div>
 
@@ -155,19 +176,69 @@ function renderTimeline(d) {
       el.appendChild(s);
     }
   }
-  // Reply delay: from the end of each caller span to the next agent span.
-  for (const [, end] of d.caller_spans) {
-    const next = d.agent_spans.find(([a]) => a >= end);
-    if (!next) continue;
+  // Reply delays come from the report. Before it exists, pair each caller span with the next agent span.
+  const delays = d.report ? d.report.delays.map(x => [x.at, x.seconds])
+    : d.caller_spans.map(([, end]) => { const n = d.agent_spans.find(([a]) => a >= end); return n ? [end, n[0] - end] : null; }).filter(Boolean);
+  for (const [at, secs] of delays) {
     const g = document.createElement("div");
-    g.className = "gap"; g.style.left = pct((end + next[0]) / 2);
-    g.textContent = (next[0] - end).toFixed(1) + " s";
+    g.className = "gap"; g.style.left = pct(at + secs / 2);
+    g.textContent = secs.toFixed(1) + " s";
     $("lane-agent").appendChild(g);
   }
+  let marks = "";
+  if (d.report) {
+    for (const o of d.report.overlaps) marks += `<div class="both" style="left:${pct(o.start)};width:${pct(o.seconds)}" title="Both talking for ${o.seconds}s"></div>`;
+    for (const f of d.report.findings) marks += `<div class="mark" style="left:${pct(f.start)}" title="${escapeHtml(f.title)}"></div>`;
+  }
+  $("marks").innerHTML = marks;
   const step = d.seconds > 90 ? 20 : d.seconds > 45 ? 10 : 5;
   let ticks = "";
   for (let s = 0; s <= d.seconds; s += step) ticks += `<span style="left:${pct(s)}">${s}s</span>`;
   $("ticks").innerHTML = ticks;
+}
+
+const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const secs = (v) => v == null ? "n/a" : v.toFixed(1) + " s";
+
+function renderReport(d) {
+  const r = d.report, el = $("report");
+  if (!r) {
+    el.innerHTML = d.status === "scoring"
+      ? `<p class="soft">Measuring the call and having Gemini listen to it. This takes about 20 seconds.</p>`
+      : `<p class="soft">This call has no report yet.</p><button id="build-report">Build the report</button>`;
+    const b = $("build-report");
+    if (b) b.onclick = async () => { b.disabled = true; b.textContent = "Listening to the call…"; await fetch(`/api/calls/${d.id}/report`, { method: "POST" }); show(d.id); };
+    return;
+  }
+  const n = r.numbers;
+  let html = `<div class="numbers">
+    <div><b>${secs(n.reply_delay_median)}</b><span>typical reply delay, over ${n.replies_measured} replies</span></div>
+    <div><b>${secs(n.reply_delay_worst)}</b><span>slowest reply${n.reply_delay_worst_at != null ? ", at " + clock(n.reply_delay_worst_at) : ""}</span></div>
+    <div><b>${n.talk_over_count}</b><span>times both talked at once, ${n.talk_over_seconds.toFixed(1)} s in all</span></div>
+    <div><b>${secs(n.first_word)}</b><span>until the agent's first word</span></div>
+  </div>`;
+  if (r.summary) html += `<p class="summary">${escapeHtml(r.summary)}</p>`;
+  if (r.listen_error) html += `<p class="error">Gemini could not listen to this call, so only measured findings are shown. ${escapeHtml(r.listen_error)}</p>`;
+  html += r.findings.length ? "" : `<p class="soft">No faults found.</p>`;
+  r.findings.forEach((f, i) => {
+    html += `<div class="finding">
+      <button data-i="${i}">&#9654; ${clock(f.start)}</button>
+      <div><div class="title">${escapeHtml(f.title)}</div>
+        <div class="tags"><span class="sev-${f.severity}">${f.severity}</span> · ${f.source === "measured" ? "measured from the audio" : "heard by Gemini"}</div>
+        <div>${escapeHtml(f.detail)}</div>
+        ${f.quote ? `<blockquote>${escapeHtml(f.quote)}</blockquote>` : ""}
+      </div></div>`;
+  });
+  if (r.did_well && r.did_well.length) html += `<ul class="well">${r.did_well.map(w => `<li>Did well: ${escapeHtml(w)}</li>`).join("")}</ul>`;
+  el.innerHTML = html;
+  el.querySelectorAll(".finding button").forEach(b => b.onclick = () => playSpan(r.findings[+b.dataset.i]));
+}
+
+let stopAt = null;
+function playSpan(f) {
+  const a = $("audio");
+  a.currentTime = Math.max(0, f.start - 1.5); stopAt = f.end + 0.8; a.play();
+  $("timeline").scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
 async function show(id) {
@@ -177,11 +248,13 @@ async function show(id) {
   $("agent-details").hidden = !d.agent_brief;
   $("briefs").hidden = false;
   renderTranscript(d.transcript);
-  if (d.status === "done") {
+  if (d.status === "done" || d.status === "scoring") {
     $("call").hidden = false;
     $("meta").textContent = `${d.seconds} seconds`;
     renderTimeline(d);
-    $("audio").src = `/api/calls/${id}/audio`;
+    renderReport(d);
+    const src = `/api/calls/${id}/audio`;
+    if (!$("audio").src.endsWith(src)) $("audio").src = src;  // resetting it would restart playback
     $("audio").dataset.seconds = d.seconds;
   } else {
     $("call").hidden = true;
@@ -202,9 +275,12 @@ async function follow(id) {
     if (d.status === "running") {
       $("status").textContent = `Call in progress: ${Math.round(d.elapsed)} of up to ${d.limit} seconds. The transcript below fills in as they talk.`;
       $("bar").style.width = Math.min(100, 100 * d.elapsed / d.limit) + "%";
+    } else if (d.status === "scoring") {
+      $("barwrap").hidden = true;
+      $("status").textContent = "Call finished. Building the report: measuring the audio, then Gemini listens to it.";
     } else {
       clearInterval(poll); setBusy(false); $("barwrap").hidden = true;
-      $("status").innerHTML = d.status === "done" ? "Call finished. Press play below." : `<span class="error">Call failed: ${escapeHtml(d.error || "unknown")}</span>`;
+      $("status").innerHTML = d.status === "done" ? "Call finished. The report is below." : `<span class="error">Call failed: ${escapeHtml(d.error || "unknown")}</span>`;
       await loadList(id);
     }
   }, 1000);
@@ -233,6 +309,7 @@ const audio = $("audio"), tl = $("timeline");
 function laneBox() { const r = $("lane-caller").getBoundingClientRect(), t = tl.getBoundingClientRect(); return { left: r.left - t.left, width: r.width, absLeft: r.left }; }
 function tick() {
   const secs = parseFloat(audio.dataset.seconds || "0");
+  if (stopAt != null && audio.currentTime >= stopAt) { audio.pause(); stopAt = null; }
   if (secs) { const b = laneBox(); $("playhead").style.left = (b.left + b.width * Math.min(1, audio.currentTime / secs)) + "px"; }
   requestAnimationFrame(tick);
 }
@@ -240,6 +317,7 @@ requestAnimationFrame(tick);
 tl.onclick = (e) => {
   const secs = parseFloat(audio.dataset.seconds || "0"); if (!secs) return;
   const b = laneBox();
+  stopAt = null;
   audio.currentTime = Math.max(0, Math.min(1, (e.clientX - b.absLeft) / b.width)) * secs;
   audio.play();
 };

@@ -12,6 +12,7 @@ Built in a day at JustBuildLah with Gemini 4, 5 December 2026.
 2. It joins a LiveKit room as an ordinary participant. The agent under test is in the same room.
 3. The agent's audio is streamed to Gemini. Gemini's audio is played into the room.
 4. Each side is saved as its own track. Speech and silence are found from the audio, not from transcripts, because transcript timing lags the speech by seconds.
+5. A scorer measures reply delay and talk-over from the two tracks. Then `gemini-4-hydrogen` listens to the recording and marks faults the numbers cannot show, such as asking again for a name it was already given. Gemini says which turn a fault is in, and the turn's measured time is used, so the model never decides where a finding sits.
 
 It tests an agent from the outside, so it works whatever the agent is built with.
 
@@ -32,7 +33,11 @@ Open http://localhost:8765 and press "Run a 40-second test call". With no agent 
 | Path | What it does |
 |---|---|
 | `app/caller.py` | The Gemini voice in the room, and the recording |
+| `app/transport.py` | How audio reaches the agent. LiveKit today; one small interface |
 | `app/audio.py` | Finds speech in a track, mixes two tracks |
+| `app/scorer.py` | Reply delay and talk-over, measured from the two tracks |
+| `app/listener.py` | Gemini listens to the recording and marks the agent's faults |
+| `tests/test_scorer.py` | The scorer checked on tracks where the answer is known |
 | `app/selftest.py` | The stand-in agent and a caller to test it with |
 | `app/calls.py` | Lists calls, describes one for the page, starts a call |
 | `app/store.py` | Recordings on disk and in Cloud Storage |

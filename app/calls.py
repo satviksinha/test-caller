@@ -4,7 +4,9 @@ import asyncio
 import json
 import time
 
-from app import audio, store
+import os
+
+from app import audio, listener, scorer, store
 from app.caller import run_call
 from app.selftest import AGENT, CALLER, run_selftest
 
@@ -43,7 +45,7 @@ def _merge(lines: list[dict]) -> list[dict]:
 def describe(call_id: str) -> dict:
     folder = ROOT / call_id
     state = running.get(call_id)
-    if state and state["status"] != "done":
+    if state and state["status"] in ("running", "failed"):
         return {
             "id": call_id, "status": state["status"], "error": state.get("error"),
             "elapsed": round(time.time() - state["started"], 1), "limit": state["seconds"],
@@ -57,12 +59,31 @@ def describe(call_id: str) -> dict:
     if not mixed.exists():
         audio.mix_stereo(folder / "caller-spoke.wav", folder / "caller-heard.wav", mixed)
     return {
-        "id": call_id, "status": "done", "seconds": round(len(spoke) / spoke_rate, 1),
+        "id": call_id, "status": "scoring" if state and state["status"] == "scoring" else "done",
+        "seconds": round(len(spoke) / spoke_rate, 1),
         "caller_spans": audio.speech_spans(spoke, spoke_rate),
         "agent_spans": audio.speech_spans(heard, heard_rate),
         "transcript": _merge(json.loads((folder / "caller-transcript.json").read_text())),
+        "report": json.loads((folder / "report.json").read_text()) if (folder / "report.json").exists() else None,
         **_meta(folder),
     }
+
+
+def build_report(call_id: str) -> dict:
+    """Measure the call, then have Gemini listen to it. Saved next to the recording."""
+    d = describe(call_id)
+    folder = ROOT / call_id
+    report = scorer.score(d["caller_spans"], d["agent_spans"], d["seconds"])
+    try:
+        heard = listener.listen(folder, report["turns"], d["transcript"], d["caller_brief"], d.get("agent_brief"), os.environ["GEMINI_API_KEY"])
+        report["findings"] += heard["findings"]
+        report["summary"], report["did_well"], report["listen_model"] = heard["summary"], heard["did_well"], heard["model"]
+    except Exception as exc:  # the measured half still stands if the listening pass fails
+        report["listen_error"] = f"{type(exc).__name__}: {exc}"[:300]
+    report["findings"].sort(key=lambda f: f["start"])
+    (folder / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1))
+    store.upload(call_id)
+    return report
 
 
 def _meta(folder) -> dict:
@@ -72,8 +93,16 @@ def _meta(folder) -> dict:
     return {"target": "Stand-in clinic agent", "caller_brief": CALLER, "agent_brief": AGENT}  # calls saved before meta existed
 
 
+def _finish(call_id: str, state: dict) -> None:
+    try:
+        build_report(call_id)
+    finally:
+        store.upload(call_id)
+        state["status"] = "done"
+
+
 def busy() -> bool:
-    return any(state["status"] == "running" for state in running.values())
+    return any(state["status"] in ("running", "scoring") for state in running.values())
 
 
 def _start(call_id: str, seconds: float, meta: dict, make_call) -> str:
@@ -86,8 +115,8 @@ def _start(call_id: str, seconds: float, meta: dict, make_call) -> str:
             await make_call(folder, state["lines"])
             (folder / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
             audio.mix_stereo(folder / "caller-spoke.wav", folder / "caller-heard.wav", folder / "both.wav")
-            await asyncio.to_thread(store.upload, call_id)
-            state["status"] = "done"
+            state["status"] = "scoring"
+            await asyncio.to_thread(_finish, call_id, state)
         except Exception as exc:  # shown in the page so a failed call is not silent
             state["status"], state["error"] = "failed", f"{type(exc).__name__}: {exc}"
 

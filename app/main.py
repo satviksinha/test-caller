@@ -1,3 +1,4 @@
+import asyncio
 import os
 from pathlib import Path
 
@@ -81,6 +82,17 @@ def get_call(call_id: str) -> dict:
         raise HTTPException(400, "bad call id")
     try:
         return calls.describe(call_id)
+    except FileNotFoundError:
+        raise HTTPException(404, "no such call") from None
+
+
+@app.post("/api/calls/{call_id}/report")
+async def make_report(call_id: str) -> dict:
+    """Build, or rebuild, the report for a finished call."""
+    if "/" in call_id or ".." in call_id:
+        raise HTTPException(400, "bad call id")
+    try:
+        return await asyncio.to_thread(calls.build_report, call_id)
     except FileNotFoundError:
         raise HTTPException(404, "no such call") from None
 
