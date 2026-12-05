@@ -15,6 +15,7 @@ DEFAULT_BRIEF = CALLER
 
 ROOT = store.ROOT
 running: dict[str, dict] = {}
+queue: list[dict] = []  # calls waiting their turn, in order
 
 
 def _headline(call_id: str) -> dict:
@@ -42,6 +43,10 @@ def list_calls() -> list[dict]:
         }
         for cid, state in running.items()
         if state["status"] != "done"
+    ]
+    calls += [
+        {"id": f"queued-{i}", "status": "queued", "started": time.time() + 1 + i, "target": job["target"], "caller": job["caller"], "manner": job["manner"]}
+        for i, job in enumerate(queue)
     ]
     live = {c["id"] for c in calls}
     for call_id, saved in store.all_calls().items():
@@ -124,8 +129,52 @@ def _finish(call_id: str, state: dict) -> None:
         state["status"] = "done"
 
 
-def busy() -> bool:
+def _active() -> bool:
     return any(state["status"] in ("running", "scoring") for state in running.values())
+
+
+def busy() -> bool:
+    return _active() or bool(queue)
+
+
+def start_batch(
+    callers: list[dict], seconds: float, api_key: str, *, demo: bool, name: str = "", url: str = "",
+    tokens: list[str] | None = None, agent_brief: str = "",
+) -> str:
+    """Run several callers one after another. The first starts now, the rest wait their turn.
+
+    Calls to the user's own agent each need their own join token, because a token
+    opens one session.
+    """
+    jobs = []
+    for i, c in enumerate(callers):
+        manner = MANNERS.get(c["manner"], MANNERS["plain"])
+        if demo:
+            start = lambda c=c: start_selftest(seconds, c["brief"], c["name"], c["manner"])  # noqa: E731
+        else:
+            start = lambda c=c, token=tokens[i]: start_call(  # noqa: E731
+                url, token, c["brief"], seconds, api_key, name, c["name"], c["manner"], agent_brief
+            )
+        jobs.append({"target": "Demo clinic agent" if demo else name or "Your agent", "caller": c["name"], "manner": manner.label, "start": start})
+    first, *rest = jobs
+    call_id = first["start"]()
+    queue.extend(rest)
+    if rest:
+        running[call_id]["drain"] = asyncio.create_task(_drain())
+    return call_id
+
+
+async def _drain() -> None:
+    """Start each waiting call once the one before it has finished and has its report."""
+    while queue:
+        await asyncio.sleep(1)
+        if _active():
+            continue
+        job = queue.pop(0)
+        try:
+            job["start"]()
+        except Exception as exc:  # one caller failing to start should not strand the rest
+            print(f"queued call did not start: {type(exc).__name__}: {exc}")
 
 
 def _start(call_id: str, seconds: float, meta: dict, make_call) -> str:
@@ -162,13 +211,14 @@ def start_selftest(seconds: float = 40, brief: str = "", caller: str = "", manne
 
 
 def start_call(
-    url: str, token: str, brief: str, seconds: float, api_key: str, name: str = "", caller: str = "", manner_key: str = "plain"
+    url: str, token: str, brief: str, seconds: float, api_key: str, name: str = "", caller: str = "", manner_key: str = "plain",
+    agent_brief: str = "",
 ) -> str:
     """Call an agent the user pointed us at. The token decides which room, and nothing else is reachable."""
     call_id = f"call-{int(time.time())}"
     manner = MANNERS.get(manner_key, MANNERS["plain"])
     meta = {
-        "target": name or "Your agent", "caller": caller or "Custom caller", "caller_brief": brief, "agent_brief": None,
+        "target": name or "Your agent", "caller": caller or "Custom caller", "caller_brief": brief, "agent_brief": agent_brief or None,
         "manner": manner.label, "manner_what": manner.what,
     }
     return _start(

@@ -12,6 +12,7 @@
     --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   html, body { height: 100%; }
   body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.5 var(--serif); }
   button, input, textarea, select { font: inherit; color: inherit; }
@@ -68,6 +69,15 @@
   .help { margin: 10px 0 0; font-size: 15px; color: var(--soft); }
   .help summary { cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
   .indent { margin-left: 30px; }
+  .planned { display: grid; grid-template-columns: 22px 1fr; gap: 0 8px; padding: 14px 0; border-bottom: 1px solid var(--faint); }
+  .planned > input { margin: 9px 0 0; accent-color: var(--accent); align-self: start; }
+  .planned .top { display: grid; grid-template-columns: 1fr 210px; gap: 8px; }
+  .planned input[type=text], .planned select, .planned textarea { width: 100%; padding: 7px 9px; border: 1px solid var(--rule); border-radius: 2px; background: #fff; }
+  .planned input[type=text] { font: 600 16px/1.3 var(--serif); }
+  .planned select { font: 13px/1.4 var(--mono); }
+  .planned textarea { font: 15px/1.45 var(--serif); margin-top: 6px; }
+  .planned p { margin: 6px 0 0; font-size: 15px; color: var(--soft); }
+  .planned.off { opacity: .45; }
   .go { display: flex; align-items: center; gap: 16px; margin-top: 30px; flex-wrap: wrap; }
   .error { color: var(--accent); }
 
@@ -130,6 +140,7 @@
     .main { overflow: visible; }
     .page { padding: 24px 16px 60px; }
     .player { margin: 40px -16px -60px; padding: 12px 16px 14px; }
+    .planned .top { grid-template-columns: 1fr; }
     .numbers { grid-template-columns: repeat(2, 1fr); }
     .numbers > div:nth-child(3) { border-left: 0; padding-left: 0; }
     .numbers > div:nth-child(n+3) { border-top: 1px solid var(--rule); }
@@ -196,6 +207,8 @@ const OWN_CALLERS = [
 // ---------- sidebar
 
 let calls = [], listTimer = null, current = null, viewTimer = null;
+let plan = [], planFor = null;   // callers Gemini proposed, and which agent they were proposed for
+const inFlight = (c) => c.status === "running" || c.status === "scoring" || c.status === "queued";
 let manners = [{ key: "plain", label: "Speaks normally", what: "Waits their turn and speaks clearly." }];
 const withManner = (c) => c.caller + (c.manner && c.manner !== manners[0].label ? ", " + c.manner.toLowerCase() : "");
 
@@ -206,21 +219,22 @@ async function refreshList() {
     const when = new Date(c.started * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     let line;
     if (c.status === "running") line = `<span class="mono live">calling now</span>`;
+    else if (c.status === "queued") line = `<span class="mono">waiting its turn</span>`;
     else if (c.status === "scoring") line = `<span class="mono live">building report</span>`;
     else if (c.status === "failed") line = `<span class="mono live">failed</span>`;
     else if (c.findings == null) line = `<span class="mono">${when} · no report yet</span>`;
     else line = `<span class="mono">${when} · ${clock(c.seconds)} · ${c.findings} ${c.findings === 1 ? "finding" : "findings"}${c.worst != null ? " · slowest " + secs(c.worst) : ""}</span>`;
-    return `<button class="call ${c.id === current ? "on" : ""}" data-id="${esc(c.id)}"><b>${esc(c.target)}</b><span>${esc(withManner(c))}</span>${line}</button>`;
+    return `<button class="call ${c.id === current ? "on" : ""}" data-id="${esc(c.id)}" ${c.status === "queued" ? "disabled" : ""}><b>${esc(c.target)}</b><span>${esc(withManner(c))}</span>${line}</button>`;
   }).join("") : `<p class="soft" style="padding:4px 20px">No calls yet. Start one with the demo agent, which needs no setup.</p>`;
   $("calls").querySelectorAll(".call").forEach(b => b.onclick = () => { location.hash = "#call/" + b.dataset.id; });
-  if (calls.some(c => c.status === "running" || c.status === "scoring")) listTimer = setTimeout(refreshList, 2000);
+  if (calls.some(inFlight)) listTimer = setTimeout(refreshList, 2000);
 }
 
 // ---------- new call
 
 function viewNew(message) {
   current = null; stopPlayback();
-  const busy = calls.some(c => c.status === "running" || c.status === "scoring");
+  const busy = calls.some(inFlight);
   $("page").innerHTML = `
     <div class="label">New test call</div>
     <h2>Send a difficult caller to a voice agent</h2>
@@ -235,7 +249,8 @@ function viewNew(message) {
         <label class="field"><span class="label">Agent name</span><input id="f-name" placeholder="Support line, staging" autocomplete="off"></label>
         <label class="field"><span class="label">What is it for? One line.</span><input id="f-about" style="font:15px/1.45 var(--serif)" placeholder="An oral exam tutor for primary school English" autocomplete="off"></label>
         <label class="field"><span class="label">LiveKit URL</span><input id="f-url" placeholder="wss://your-project.livekit.cloud" autocomplete="off"></label>
-        <label class="field"><span class="label">Join token</span><input id="f-token" placeholder="eyJ…" autocomplete="off"></label>
+        <label class="field"><span class="label">Join token</span><textarea id="f-token" rows="2" style="font:14px/1.4 var(--mono)" placeholder="eyJ…" autocomplete="off"></textarea></label>
+        <p class="help" style="margin-top:6px">Running several callers? Paste one token per line. Each call needs its own session.</p>
         <details class="help"><summary>Where do I find these?</summary>
           <p>Your app already makes a join token every time a user starts a session with your agent. Start a session as a test user, copy the token your app hands the browser, and paste it here with your LiveKit server address.</p>
           <p>The caller joins that one room, in the seat a real user would take. It cannot reach anything else, and it never sees your code.</p></details>
@@ -244,9 +259,14 @@ function viewNew(message) {
 
     <div class="section"><div class="label"><i>02</i> Who is calling?</div><div id="callers"></div>
       <div id="custom" class="indent" hidden><label class="field"><span class="label">Describe the caller: who they are, what they want, how they behave</span><textarea id="f-brief" rows="4"></textarea></label></div>
+      <div id="plan" class="indent" hidden>
+        <label class="field" id="instr-field"><span class="label">Your agent's instructions, if you have them</span><textarea id="f-instructions" rows="4" placeholder="Paste the system prompt. Gemini aims the callers at its rules, and the report checks the agent kept them."></textarea></label>
+        <div class="go" style="margin-top:16px"><button class="btn ghost" id="suggest">Suggest callers</button><span class="soft" id="plan-note"></span></div>
+        <div id="plan-list"></div>
+      </div>
     </div>
 
-    <div class="section"><div class="label"><i>03</i> How do they speak?</div>
+    <div class="section" id="manner-section"><div class="label"><i>03</i> How do they speak?</div>
       ${manners.map((m, i) => `<label class="choice"><input type="radio" name="manner" value="${esc(m.key)}" ${i === 0 ? "checked" : ""}><div><b>${esc(m.label)}</b><span>${esc(m.what)}</span></div></label>`).join("")}
     </div>
 
@@ -262,37 +282,94 @@ function viewNew(message) {
   function drawCallers() {
     const list = agentKind() === "demo" ? DEMO_CALLERS : OWN_CALLERS;
     $("callers").innerHTML = list.map((c, i) => `<label class="choice"><input type="radio" name="caller" value="${i}" ${i === 0 ? "checked" : ""}><div><b>${esc(c.name)}</b><span>${esc(c.about)}</span></div></label>`).join("")
-      + `<label class="choice"><input type="radio" name="caller" value="custom"><div><b>Write your own</b><span>Describe any caller in your own words.</span></div></label>`;
-    $("callers").querySelectorAll("input").forEach(r => r.onchange = () => { $("custom").hidden = r.value !== "custom" || !r.checked; });
-    $("custom").hidden = true;
+      + `<label class="choice"><input type="radio" name="caller" value="custom"><div><b>Write your own</b><span>Describe any caller in your own words.</span></div></label>`
+      + `<label class="choice"><input type="radio" name="caller" value="plan"><div><b>Let Gemini plan the callers</b><span>Gemini reads what the agent is for and proposes three callers, each aimed at a different weak spot. You can edit them, then they run one after another.</span></div></label>`;
+    $("callers").querySelectorAll("input").forEach(r => r.onchange = sync);
+    if (planFor !== agentKind()) { plan = []; planFor = agentKind(); }
+    sync();
   }
+  const pick = () => document.querySelector("input[name=caller]:checked").value;
+  const chosen = () => plan.filter(c => c.on);
+  function sync() {
+    const p = pick();
+    $("custom").hidden = p !== "custom";
+    $("plan").hidden = p !== "plan";
+    $("manner-section").hidden = p === "plan";   // each planned caller has its own way of speaking
+    $("instr-field").hidden = agentKind() !== "own";
+    if (p === "plan") drawPlan();
+    const n = chosen().length;
+    $("start").textContent = p === "plan" && n > 1 ? `Start ${n} calls` : "Start the call";
+    if (!busy) $("note").textContent = p === "plan" && n > 1 ? `About ${Math.ceil(n * (Number($("f-seconds").value) + 30) / 60)} minutes in all. Reports appear as each call ends.` : "You can read the transcript as they talk.";
+  }
+  function drawPlan() {
+    $("suggest").textContent = plan.length ? "Suggest again" : "Suggest callers";
+    $("plan-list").innerHTML = plan.map((c, i) => `<div class="planned ${c.on ? "" : "off"}" data-i="${i}">
+      <input type="checkbox" class="p-on" ${c.on ? "checked" : ""} title="Include this caller">
+      <div><div class="top"><input type="text" class="p-name" value="${esc(c.name)}" aria-label="Caller name">
+          <select class="p-manner" aria-label="How they speak">${manners.map(m => `<option value="${esc(m.key)}" ${m.key === c.manner ? "selected" : ""}>${esc(m.label)}</option>`).join("")}</select></div>
+        ${c.looking_for ? `<p>Looking for: ${esc(c.looking_for)}</p>` : ""}
+        <textarea class="p-brief" rows="4" aria-label="What the caller is told">${esc(c.brief)}</textarea></div></div>`).join("");
+    $("plan-list").querySelectorAll(".planned").forEach(row => {
+      const c = plan[+row.dataset.i];
+      row.querySelector(".p-on").onchange = (e) => { c.on = e.target.checked; sync(); };
+      row.querySelector(".p-name").oninput = (e) => { c.name = e.target.value; };
+      row.querySelector(".p-manner").onchange = (e) => { c.manner = e.target.value; };
+      row.querySelector(".p-brief").oninput = (e) => { c.brief = e.target.value; };
+    });
+  }
+  $("f-seconds").onchange = sync;
+  $("suggest").onclick = async () => {
+    const kind = agentKind(), about = $("f-about").value.trim(), instructions = $("f-instructions").value.trim();
+    if (kind === "own" && !about && !instructions) { $("plan-note").innerHTML = `<span class="error">Say what your agent is for, or paste its instructions.</span>`; return; }
+    $("suggest").disabled = true; $("plan-note").textContent = "Gemini is reading about the agent. About 15 seconds.";
+    try {
+      const res = await api("/api/plan", { demo: kind === "demo", about, instructions, count: 3 });
+      plan = res.callers.map(c => ({ ...c, on: true })); planFor = kind; $("plan-note").textContent = "Edit anything, or untick a caller to leave it out.";
+    } catch (e) { $("plan-note").innerHTML = `<span class="error">${esc(e.message)}</span>`; }
+    $("suggest").disabled = false; sync();
+  };
   document.querySelectorAll("input[name=agent]").forEach(r => r.onchange = () => { $("own").hidden = agentKind() !== "own"; drawCallers(); });
   drawCallers();
   try { $("f-url").value = localStorage.getItem("lk-url") || ""; $("f-name").value = localStorage.getItem("lk-name") || ""; $("f-about").value = localStorage.getItem("lk-about") || ""; } catch (_) {}
 
   $("start").onclick = async () => {
-    const kind = agentKind(), pick = document.querySelector("input[name=caller]:checked").value, seconds = Number($("f-seconds").value);
+    const kind = agentKind(), seconds = Number($("f-seconds").value);
     const manner = document.querySelector("input[name=manner]:checked").value;
-    const fail = (m) => { $("note").innerHTML = `<span class="error">${esc(m)}</span>`; };
+    const fail = (m) => { $("start").disabled = false; $("note").innerHTML = `<span class="error">${esc(m)}</span>`; };
+    const tokens = $("f-token").value.split(/\s+/).filter(Boolean), url = $("f-url").value.trim();
+    const remember = () => { try { localStorage.setItem("lk-url", url); localStorage.setItem("lk-name", $("f-name").value); localStorage.setItem("lk-about", $("f-about").value); } catch (_) {} };
+    if (pick() === "plan") {
+      const list = chosen().filter(c => c.brief.trim());
+      if (!list.length) return fail("Ask Gemini to suggest callers first.");
+      const body = { demo: kind === "demo", seconds, callers: list.map(c => ({ name: c.name, brief: c.brief, manner: c.manner })) };
+      if (kind === "own") {
+        if (!url || !tokens.length) return fail("Paste the LiveKit URL and a join token.");
+        if (tokens.length < list.length) return fail(`Each call needs its own join token: ${list.length} needed, ${tokens.length} given. Paste one per line.`);
+        Object.assign(body, { name: $("f-name").value, url, tokens, agent_brief: $("f-instructions").value.trim() }); remember();
+      }
+      $("start").disabled = true; $("note").textContent = "Connecting…";
+      try { const res = await api("/api/batches", body); await refreshList(); location.hash = "#call/" + res.id; } catch (e) { fail(e.message); }
+      return;
+    }
     let brief, caller;
-    if (pick === "custom") { brief = $("f-brief").value.trim(); caller = "Custom caller"; if (!brief) return fail("Describe the caller first."); if (!/never the/i.test(brief)) brief += TAIL; }
-    else if (kind === "demo") { brief = DEMO_CALLERS[pick].brief; caller = DEMO_CALLERS[pick].name; }
+    if (pick() === "custom") { brief = $("f-brief").value.trim(); caller = "Custom caller"; if (!brief) return fail("Describe the caller first."); if (!/never the/i.test(brief)) brief += TAIL; }
+    else if (kind === "demo") { brief = DEMO_CALLERS[pick()].brief; caller = DEMO_CALLERS[pick()].name; }
     else {
       const about = $("f-about").value.trim(); if (!about) return fail("Say in one line what your agent is for, so the caller knows why it is calling.");
-      brief = `You are a person using a voice agent. About the agent: ${about}. ${OWN_CALLERS[pick].persona}` + TAIL; caller = OWN_CALLERS[pick].name;
+      brief = `You are a person using a voice agent. About the agent: ${about}. ${OWN_CALLERS[pick()].persona}` + TAIL; caller = OWN_CALLERS[pick()].name;
     }
     $("start").disabled = true; $("note").textContent = "Connecting…";
     try {
       let res;
       if (kind === "demo") res = await api("/api/calls/selftest", { brief, caller, seconds, manner });
       else {
-        const url = $("f-url").value.trim(), token = $("f-token").value.trim();
-        if (!url || !token) { $("start").disabled = false; return fail("Paste the LiveKit URL and a join token."); }
-        try { localStorage.setItem("lk-url", url); localStorage.setItem("lk-name", $("f-name").value); localStorage.setItem("lk-about", $("f-about").value); } catch (_) {}
+        const token = tokens[0];
+        if (!url || !token) return fail("Paste the LiveKit URL and a join token.");
+        remember();
         res = await api("/api/calls", { name: $("f-name").value, url, token, brief, caller, seconds, manner });
       }
       await refreshList(); location.hash = "#call/" + res.id;
-    } catch (e) { $("start").disabled = false; fail(e.message); }
+    } catch (e) { fail(e.message); }
   };
 }
 
