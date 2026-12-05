@@ -59,6 +59,15 @@ def test_agent_that_talks_over_the_caller():
     assert s["delays"] == []  # an overlap is not a reply delay
 
 
+def test_long_silence_after_the_agent_is_reported():
+    # Agent asks at 1-4 s, then nothing until the caller speaks at 16 s.
+    s = score([[16.0, 18.0]], [[1.0, 4.0], [19.5, 21.0]], 22)
+    assert [f["kind"] for f in s["findings"]] == ["dead_air"], s["findings"]
+    assert "12 s" in s["findings"][0]["title"]
+    # A pause that long while the caller is the one being waited on by nobody is not dead air.
+    assert score([[1.0, 2.0]], [[3.0, 4.0], [5.0, 6.0]], 7)["findings"] == []
+
+
 def test_tiny_overlaps_are_ignored():
     assert overlaps([[1.0, 3.1]], [[3.0, 5.0]]) == []
 

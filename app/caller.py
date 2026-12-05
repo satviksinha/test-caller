@@ -19,6 +19,7 @@ from app.manners import MANNERS, Manner
 from app.transport import HEAR_RATE, SPEAK_RATE, LiveKitTransport, Transport
 
 LIVE_MODEL = "gemini-4-live"
+DEAD_AIR = 10.0  # seconds of silence from both sides before the caller speaks up
 
 
 @dataclass
@@ -121,7 +122,7 @@ async def run_call(
     # Shared between the two loops. `deaf_until`: feed Gemini silence until then, so it
     # neither waits for the agent to finish nor gets cut off by it. `playhead`: when the
     # caller's queued speech will finish playing.
-    state = {"deaf_until": 0.0, "playhead": 0.0, "cut_in_pending": False}
+    state = {"deaf_until": 0.0, "playhead": 0.0, "cut_in_pending": False, "last_heard": 0.0}
     silence = np.zeros(HEAR_RATE // 100, dtype=np.int16).tobytes()
     stats = {"resyncs": 0, "resync_ms": [], "frames": 0, "frame_ms": 0, "max_queue": 0}
 
@@ -153,7 +154,7 @@ async def run_call(
                 if np.abs(pcm).max() > 1500:
                     if talking_since is None:
                         talking_since = t
-                    last_loud = t
+                    last_loud = state["last_heard"] = t
                 elif talking_since is not None and t - last_loud > 0.5:
                     talking_since, cut_in_this_stretch = None, False
                 if (
@@ -221,12 +222,19 @@ async def run_call(
         if opening_cue:
             await session.send_realtime_input(text=opening_cue)
         said_hello = False
+        last_nudge = 0.0
         try:
             while now() < max_seconds and not transport.other_side_left():
                 if hello_after and not said_hello and now() > hello_after and not (sound["heard"] or sound["spoke"]):
                     said_hello = True
                     transcript.append({"t": round(now(), 2), "who": label, "event": "line was silent, said hello"})
                     await session.send_realtime_input(text="(The line has been silent since you connected. Say hello and ask if anyone is there.)")
+                quiet_since = max(state["last_heard"], state["playhead"], last_nudge)
+                if sound["heard"] and now() - quiet_since > DEAD_AIR:
+                    # Both sides are waiting for the other. A person would say something.
+                    last_nudge = now()
+                    transcript.append({"t": round(now(), 2), "who": label, "event": f"nobody spoke for {DEAD_AIR:.0f} s, so the caller spoke up"})
+                    await session.send_realtime_input(text="(Nobody has spoken for a while. Say something to move the conversation on, in character.)")
                 for task in tasks:
                     if task.done() and task.exception():
                         raise task.exception()

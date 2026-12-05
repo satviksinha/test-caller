@@ -13,6 +13,7 @@ MIN_OVERLAP = 0.3  # shorter overlaps are breaths and network jitter
 SLOW_REPLY = 2.5
 VERY_SLOW_REPLY = 5.0
 KEPT_TALKING = 1.5
+DEAD_AIR = 8.0  # nobody speaking for this long is worth showing
 
 
 def build_turns(caller: list[Span], agent: list[Span]) -> list[dict]:
@@ -78,6 +79,19 @@ def score(caller: list[Span], agent: list[Span], seconds: float) -> dict:
                 "start": o["start"], "end": o["end"],
                 "title": f"Started talking over the caller for {o['seconds']:.1f} s",
                 "detail": f"The caller was still speaking when the agent began at {o['start']:.1f} s.",
+            })
+
+    # Dead air: the agent finished and then nobody spoke. A person on a real call would wonder if it had dropped.
+    quiet = [(a["end"], b["start"]) for a, b in zip(turns, turns[1:]) if a["who"] == "agent"]
+    if turns and turns[-1]["who"] == "agent":
+        quiet.append((turns[-1]["end"], seconds))
+    for start, end in quiet:
+        if end - start >= DEAD_AIR:
+            findings.append({
+                "source": "measured", "kind": "dead_air", "severity": "medium" if end - start >= 2 * DEAD_AIR else "low",
+                "start": round(start, 2), "end": round(end, 2),
+                "title": f"Nobody spoke for {end - start:.0f} s",
+                "detail": f"The agent finished at {start:.1f} s and the line stayed silent until {end:.1f} s. The agent did not check whether the caller was still there.",
             })
 
     return {
