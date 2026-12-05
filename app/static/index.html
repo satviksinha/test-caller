@@ -207,6 +207,7 @@ const OWN_CALLERS = [
 // ---------- sidebar
 
 let calls = [], listTimer = null, current = null, viewTimer = null;
+let wasBusy = false, formSync = null;
 let seen = "";   // what the agent shows its users, as a small JPEG
 let plan = [], planFor = null;   // callers Gemini proposed, and which agent they were proposed for
 const inFlight = (c) => c.status === "running" || c.status === "scoring" || c.status === "queued";
@@ -228,14 +229,16 @@ async function refreshList() {
     return `<button class="call ${c.id === current ? "on" : ""}" data-id="${esc(c.id)}" ${c.status === "queued" ? "disabled" : ""}><b>${esc(c.target)}</b><span>${esc(withManner(c))}</span>${line}</button>`;
   }).join("") : `<p class="soft" style="padding:4px 20px">No calls yet. Start one with the demo agent, which needs no setup.</p>`;
   $("calls").querySelectorAll(".call").forEach(b => b.onclick = () => { location.hash = "#call/" + b.dataset.id; });
-  if (calls.some(inFlight)) listTimer = setTimeout(refreshList, 2000);
+  const nowBusy = calls.some(inFlight);
+  if (nowBusy !== wasBusy) { wasBusy = nowBusy; if (formSync && $("start")) formSync(); }   // the form's button follows calls starting and ending
+  if (nowBusy) listTimer = setTimeout(refreshList, 2000);
 }
 
 // ---------- new call
 
 function viewNew(message) {
   current = null; stopPlayback();
-  const busy = calls.some(inFlight);
+  const busy = () => calls.some(inFlight);
   $("page").innerHTML = `
     <div class="label">New test call</div>
     <h2>Send a difficult caller to a voice agent</h2>
@@ -280,8 +283,8 @@ function viewNew(message) {
       <label class="field" style="max-width:220px;margin-top:4px"><select id="f-seconds"><option value="40">40 seconds</option><option value="60" selected>1 minute</option><option value="90">1 minute 30</option><option value="120">2 minutes</option></select></label>
     </div>
 
-    <div class="go"><button class="btn" id="start" ${busy ? "disabled" : ""}>Start the call</button>
-      <span class="soft" id="note">${busy ? "A call is running. One at a time." : "You can read the transcript as they talk."}</span></div>
+    <div class="go"><button class="btn" id="start" ${busy() ? "disabled" : ""}>Start the call</button>
+      <span class="soft" id="note">${busy() ? "A call is running. You can set this one up while you wait." : "You can read the transcript as they talk."}</span></div>
     ${message ? `<p class="error">${esc(message)}</p>` : ""}`;
 
   const agentKind = () => document.querySelector("input[name=agent]:checked").value;
@@ -305,7 +308,8 @@ function viewNew(message) {
     if (p === "plan") drawPlan();
     const n = chosen().length;
     $("start").textContent = p === "plan" && n > 1 ? `Start ${n} calls` : "Start the call";
-    if (!busy) $("note").textContent = p === "plan" && n > 1 ? `About ${Math.ceil(n * (Number($("f-seconds").value) + 30) / 60)} minutes in all. Reports appear as each call ends.` : "You can read the transcript as they talk.";
+    $("start").disabled = busy();
+    $("note").textContent = busy() ? "A call is running. You can set this one up while you wait." : p === "plan" && n > 1 ? `About ${Math.ceil(n * (Number($("f-seconds").value) + 30) / 60)} minutes in all. Reports appear as each call ends.` : "You can read the transcript as they talk.";
   }
   function drawPlan() {
     $("suggest").textContent = plan.length ? "Suggest again" : "Suggest callers";
@@ -324,6 +328,7 @@ function viewNew(message) {
     });
   }
   $("f-seconds").onchange = sync;
+  formSync = sync;
   $("suggest").onclick = async () => {
     const kind = agentKind(), about = $("f-about").value.trim(), instructions = $("f-instructions").value.trim();
     if (kind === "own" && !about && !instructions) { $("plan-note").innerHTML = `<span class="error">Say what your agent is for, or paste its instructions.</span>`; return; }
