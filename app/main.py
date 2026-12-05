@@ -49,6 +49,31 @@ async def start_selftest() -> dict:
     return {"id": calls.start_selftest()}
 
 
+class CallRequest(BaseModel):
+    url: str
+    token: str
+    brief: str
+    seconds: float = 60
+
+
+@app.post("/api/calls")
+async def start_call(req: CallRequest) -> dict:
+    """Call the agent in the room this token opens."""
+    if not req.url.startswith(("wss://", "ws://")):
+        raise HTTPException(400, "The LiveKit URL should start with wss://")
+    if not req.token.strip() or not req.brief.strip():
+        raise HTTPException(400, "A join token and a caller brief are both needed.")
+    if calls.busy():
+        raise HTTPException(409, "A call is already running. Wait for it to finish.")
+    seconds = max(10, min(req.seconds, 180))
+    return {"id": calls.start_call(req.url.strip(), req.token.strip(), req.brief.strip(), seconds, os.environ["GEMINI_API_KEY"])}
+
+
+@app.get("/api/defaults")
+def defaults() -> dict:
+    return {"brief": calls.DEFAULT_BRIEF}
+
+
 @app.get("/api/calls/{call_id}")
 def get_call(call_id: str) -> dict:
     if "/" in call_id or ".." in call_id:

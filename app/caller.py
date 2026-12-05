@@ -1,7 +1,7 @@
-"""A Gemini live voice that sits in a LiveKit room as one participant.
+"""A Gemini live voice on a call.
 
-It hears everyone else in the room, speaks back, and records both sides on one
-clock so the scorer can measure gaps and overlap.
+It hears the other side through a transport, speaks back, and records both
+sides on one clock so the scorer can measure gaps and overlap.
 """
 
 import asyncio
@@ -14,11 +14,10 @@ from pathlib import Path
 import numpy as np
 from google import genai
 from google.genai import types
-from livekit import rtc
+
+from app.transport import HEAR_RATE, SPEAK_RATE, LiveKitTransport, Transport
 
 LIVE_MODEL = "gemini-4-live"
-HEAR_RATE = 16000  # what Gemini's live API takes in
-SPEAK_RATE = 24000  # what it sends back
 
 
 @dataclass
@@ -67,24 +66,30 @@ class CallResult:
 
 async def run_call(
     *,
-    url: str,
-    token: str,
     api_key: str,
     instructions: str,
     out_dir: Path,
+    transport: Transport | None = None,
+    url: str | None = None,
+    token: str | None = None,
     max_seconds: float = 60,
     opening_cue: str | None = None,
     voice: str | None = None,
     label: str = "caller",
     live_lines: list[dict] | None = None,
+    hello_after: float | None = 6,
 ) -> CallResult:
-    """Join the room, talk until the time limit, and save both sides.
+    """Talk until the time limit or until the other side leaves, and save both sides.
 
-    `opening_cue` makes this voice speak first. Leave it out for a caller who
-    waits for the agent's greeting. Pass a list as `live_lines` to watch the
-    transcript fill in while the call runs.
+    Give a transport, or a LiveKit url and token. `opening_cue` makes this voice
+    speak first; leave it out for a caller who waits for the agent's greeting.
+    Pass a list as `live_lines` to watch the transcript fill in during the call.
+    If the line is silent for `hello_after` seconds at the start, the caller says
+    hello, as a person would.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
+    if transport is None:
+        transport = LiveKitTransport(url, token, label)
     # The SDK default API version rejects live sessions with a 404; v1beta accepts them.
     client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
     config = types.LiveConnectConfig(
@@ -98,101 +103,84 @@ async def run_call(
             voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice))
         )
 
-    room = rtc.Room()
-    await room.connect(url, token)
+    await transport.connect()
     t0 = time.monotonic()
 
     def now() -> float:
         return time.monotonic() - t0
 
-    source = rtc.AudioSource(SPEAK_RATE, 1, queue_size_ms=60_000)
-    track = rtc.LocalAudioTrack.create_audio_track(label, source)
-    await room.local_participant.publish_track(
-        track, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE)
-    )
-
     heard = Track(HEAR_RATE)
     spoke = Track(SPEAK_RATE)
     transcript: list[dict] = live_lines if live_lines is not None else []
-    tasks: list[asyncio.Task] = []
+    sound = {"heard": False, "spoke": False}
 
     async with client.aio.live.connect(model=LIVE_MODEL, config=config) as session:
 
-        async def forward(remote: rtc.Track) -> None:
-            """Room audio -> Gemini, and onto the heard track."""
+        async def listen() -> None:
+            """Other side's audio -> Gemini, and onto the heard track."""
             pos = None
-            async for event in rtc.AudioStream(remote, sample_rate=HEAR_RATE, num_channels=1):
-                pcm = np.frombuffer(event.frame.data, dtype=np.int16).copy()
+            async for pcm in transport.heard():
                 wall = int(now() * HEAR_RATE) - len(pcm)
-                # Frames arrive in real time. Follow the wall clock only if we drift.
+                # Audio arrives in real time. Follow the wall clock only if we drift.
                 if pos is None or abs(wall - pos) > HEAR_RATE // 5:
                     pos = max(wall, 0)
                 heard.put(pos, pcm)
+                if not sound["heard"] and np.abs(pcm).max() > 1500:
+                    sound["heard"] = True
                 pos += len(pcm)
                 await session.send_realtime_input(
                     audio=types.Blob(data=pcm.tobytes(), mime_type=f"audio/pcm;rate={HEAR_RATE}")
                 )
 
-        def on_track(remote: rtc.Track, *_args) -> None:
-            if remote.kind == rtc.TrackKind.KIND_AUDIO:
-                tasks.append(asyncio.create_task(forward(remote)))
-
-        room.on("track_subscribed", on_track)
-        for participant in room.remote_participants.values():
-            for pub in participant.track_publications.values():
-                if pub.track is not None:
-                    on_track(pub.track)
-
         async def speak() -> None:
-            """Gemini audio -> room, and onto the spoke track."""
+            """Gemini audio -> other side, and onto the spoke track."""
             playhead = 0.0  # when the audio already queued will finish playing
             while True:
                 async for msg in session.receive():
                     content = msg.server_content
-                    if content is not None:
-                        if content.interrupted:
-                            source.clear_queue()
-                            playhead = now()
-                            spoke.cut_after(int(playhead * SPEAK_RATE))
-                            transcript.append({"t": round(now(), 2), "who": label, "event": "cut off"})
-                        if content.output_transcription and content.output_transcription.text:
-                            transcript.append(
-                                {"t": round(now(), 2), "who": label, "text": content.output_transcription.text}
-                            )
-                        if content.input_transcription and content.input_transcription.text:
-                            transcript.append(
-                                {"t": round(now(), 2), "who": "other", "text": content.input_transcription.text}
-                            )
-                        for part in (content.model_turn.parts if content.model_turn else None) or []:
-                            blob = part.inline_data
-                            if blob is None or not blob.data:
-                                continue
-                            pcm = np.frombuffer(blob.data, dtype=np.int16)
-                            start = max(now(), playhead)
-                            spoke.put(int(start * SPEAK_RATE), pcm.copy())
-                            playhead = start + len(pcm) / SPEAK_RATE
-                            await source.capture_frame(
-                                rtc.AudioFrame(
-                                    data=pcm.tobytes(),
-                                    sample_rate=SPEAK_RATE,
-                                    num_channels=1,
-                                    samples_per_channel=len(pcm),
-                                )
-                            )
+                    if content is None:
+                        continue
+                    if content.interrupted:
+                        transport.stop_speaking()
+                        playhead = now()
+                        spoke.cut_after(int(playhead * SPEAK_RATE))
+                        transcript.append({"t": round(now(), 2), "who": label, "event": "cut off"})
+                    if content.output_transcription and content.output_transcription.text:
+                        transcript.append({"t": round(now(), 2), "who": label, "text": content.output_transcription.text})
+                    if content.input_transcription and content.input_transcription.text:
+                        transcript.append({"t": round(now(), 2), "who": "other", "text": content.input_transcription.text})
+                    for part in (content.model_turn.parts if content.model_turn else None) or []:
+                        blob = part.inline_data
+                        if blob is None or not blob.data:
+                            continue
+                        pcm = np.frombuffer(blob.data, dtype=np.int16).copy()
+                        start = max(now(), playhead)
+                        spoke.put(int(start * SPEAK_RATE), pcm)
+                        playhead = start + len(pcm) / SPEAK_RATE
+                        sound["spoke"] = True
+                        await transport.speak(pcm)
 
-        tasks.append(asyncio.create_task(speak()))
+        tasks = [asyncio.create_task(listen()), asyncio.create_task(speak())]
         if opening_cue:
             await session.send_realtime_input(text=opening_cue)
-
+        said_hello = False
         try:
-            await asyncio.sleep(max_seconds)
+            while now() < max_seconds and not transport.other_side_left():
+                if hello_after and not said_hello and now() > hello_after and not (sound["heard"] or sound["spoke"]):
+                    said_hello = True
+                    transcript.append({"t": round(now(), 2), "who": label, "event": "line was silent, said hello"})
+                    await session.send_realtime_input(text="(The line has been silent since you connected. Say hello and ask if anyone is there.)")
+                for task in tasks:
+                    if task.done() and task.exception():
+                        raise task.exception()
+                await asyncio.sleep(0.25)
         finally:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
     total = now()
-    await room.disconnect()
+    await transport.close()
 
     heard_path = out_dir / f"{label}-heard.wav"
     spoke_path = out_dir / f"{label}-spoke.wav"

@@ -39,7 +39,7 @@ async def run_selftest(room: str, out: Path, seconds: float, live_lines: list[di
         run_call(
             url=url, token=mint(room, "stand-in-agent"), api_key=key, instructions=AGENT,
             out_dir=out, max_seconds=seconds + 3, label="agent", voice="Kore",
-            opening_cue="A caller has just connected. Greet them now.",
+            opening_cue="A caller has just connected. Greet them now.", hello_after=None,
         )
     )
     await asyncio.sleep(2)

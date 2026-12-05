@@ -53,6 +53,11 @@
   summary { cursor: pointer; color: var(--soft); }
   pre { white-space: pre-wrap; font: 13px/1.5 ui-monospace, monospace; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin: 8px 0; }
   .error { color: #b91c1c; }
+  .form label { display: block; font-size: 13px; color: var(--soft); margin-bottom: 10px; }
+  .form input, .form textarea { display: block; width: 100%; margin-top: 4px; font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+  .form label.inline { display: flex; align-items: center; gap: 6px; margin: 0; }
+  .form label.inline input { width: 72px; margin: 0; }
+  button.quiet { background: transparent; color: var(--ink); border-color: var(--line); }
   @media (max-width: 640px) { .how { grid-template-columns: 1fr; } .arrow { transform: rotate(90deg); } }
 </style>
 </head>
@@ -70,11 +75,19 @@
     <div class="box agent"><b>Agent under test</b><span class="soft">For now a stand-in: a second Gemini voice playing a clinic booking assistant. Later, your real agent.</span></div>
   </div>
 
-  <h2>Run one</h2>
-  <div class="row">
-    <button id="run">Run a 40-second test call</button>
-    <span id="status" class="soft">Starts a real call. You can't hear it live yet. The recording appears when it ends.</span>
+  <h2>Call your agent</h2>
+  <p class="soft">The caller joins the room this token opens, in the seat a real user would take. It can reach nothing else.</p>
+  <div class="form">
+    <label>LiveKit URL<input id="f-url" placeholder="wss://your-project.livekit.cloud" autocomplete="off" /></label>
+    <label>Join token<input id="f-token" placeholder="The token your app gives a user when they start a session" autocomplete="off" /></label>
+    <label>Who is calling, and what do they want?<textarea id="f-brief" rows="4"></textarea></label>
+    <div class="row">
+      <label class="inline">Stop after <input id="f-seconds" type="number" value="60" min="10" max="180" /> seconds</label>
+      <button id="call-btn">Start the call</button>
+      <button id="run" class="quiet">No agent handy? Call the stand-in</button>
+    </div>
   </div>
+  <p id="status" class="soft">You can't hear a call live yet. The recording appears when it ends.</p>
   <div class="bar-wrap" id="barwrap" hidden><div class="bar" id="bar"></div></div>
 
   <h2>Calls</h2>
@@ -101,7 +114,7 @@
   <div id="briefs" hidden>
     <h2>What each side was told</h2>
     <details><summary>Caller's instructions</summary><pre id="caller-brief"></pre></details>
-    <details><summary>Stand-in agent's instructions</summary><pre id="agent-brief"></pre></details>
+    <details id="agent-details"><summary>Stand-in agent's instructions</summary><pre id="agent-brief"></pre></details>
   </div>
 </main>
 
@@ -114,7 +127,7 @@ async function getJSON(url, opts) { const r = await fetch(url, opts); if (!r.ok)
 async function loadList(selectId) {
   const calls = await getJSON("/api/calls");
   $("picker").innerHTML = calls.length
-    ? calls.map(c => `<option value="${c.id}">${new Date(c.started * 1000).toLocaleTimeString()} · ${c.status}</option>`).join("")
+    ? calls.map(c => `<option value="${c.id}">${new Date(c.started * 1000).toLocaleTimeString()} · ${c.id.startsWith("selftest") ? "stand-in" : "your agent"} · ${c.status}</option>`).join("")
     : "<option>No calls yet</option>";
   const pick = selectId || (calls[0] && calls[0].id);
   if (pick) { $("picker").value = pick; await show(pick); }
@@ -123,7 +136,7 @@ async function loadList(selectId) {
 function renderTranscript(turns) {
   $("t-head").hidden = !turns.length;
   $("transcript").innerHTML = turns.map(t => t.event
-    ? `<div class="turn event"><span></span><span>Caller was ${t.event} at ${t.t}s</span></div>`
+    ? `<div class="turn event"><span></span><span>Caller: ${t.event} (${t.t}s)</span></div>`
     : `<div class="turn ${t.who}"><span class="who">${t.who === "caller" ? "Caller" : "Agent"}</span><span>${escapeHtml(t.text)}</span></div>`
   ).join("");
 }
@@ -159,7 +172,8 @@ function renderTimeline(d) {
 async function show(id) {
   current = id;
   const d = await getJSON(`/api/calls/${id}`);
-  $("caller-brief").textContent = d.caller_brief; $("agent-brief").textContent = d.agent_brief;
+  $("caller-brief").textContent = d.caller_brief; $("agent-brief").textContent = d.agent_brief || "";
+  $("agent-details").hidden = !d.agent_brief;
   $("briefs").hidden = false;
   renderTranscript(d.transcript);
   if (d.status === "done") {
@@ -177,25 +191,41 @@ async function show(id) {
 
 $("picker").onchange = (e) => show(e.target.value);
 
-$("run").onclick = async () => {
-  $("run").disabled = true;
-  let id;
-  try { ({ id } = await getJSON("/api/calls/selftest", { method: "POST" })); }
-  catch (e) { $("status").innerHTML = `<span class="error">Could not start: ${escapeHtml(e.message)}</span>`; $("run").disabled = false; return; }
+function setBusy(on) { $("run").disabled = on; $("call-btn").disabled = on; }
+
+async function follow(id) {
   $("barwrap").hidden = false; $("bar").style.width = "0";
   await loadList(id);
   poll = setInterval(async () => {
     const d = await show(id);
     if (d.status === "running") {
-      $("status").textContent = `Call in progress: ${Math.round(d.elapsed)} of about ${d.limit + 5} seconds. The transcript below fills in as they talk.`;
-      $("bar").style.width = Math.min(100, 100 * d.elapsed / (d.limit + 5)) + "%";
+      $("status").textContent = `Call in progress: ${Math.round(d.elapsed)} of up to ${d.limit} seconds. The transcript below fills in as they talk.`;
+      $("bar").style.width = Math.min(100, 100 * d.elapsed / d.limit) + "%";
     } else {
-      clearInterval(poll); $("run").disabled = false; $("barwrap").hidden = true;
+      clearInterval(poll); setBusy(false); $("barwrap").hidden = true;
       $("status").innerHTML = d.status === "done" ? "Call finished. Press play below." : `<span class="error">Call failed: ${escapeHtml(d.error || "unknown")}</span>`;
       await loadList(id);
     }
   }, 1000);
-};
+}
+
+async function begin(url, body) {
+  setBusy(true);
+  try {
+    const { id } = await getJSON(url, { method: "POST", headers: { "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+    await follow(id);
+  } catch (e) {
+    let msg = e.message; try { msg = JSON.parse(msg).detail; } catch (_) {}
+    $("status").innerHTML = `<span class="error">Could not start: ${escapeHtml(String(msg))}</span>`; setBusy(false);
+  }
+}
+
+$("run").onclick = () => begin("/api/calls/selftest");
+$("call-btn").onclick = () => begin("/api/calls", {
+  url: $("f-url").value, token: $("f-token").value, brief: $("f-brief").value, seconds: Number($("f-seconds").value) || 60,
+});
+getJSON("/api/defaults").then(d => { if (!$("f-brief").value) $("f-brief").value = d.brief; });
+try { $("f-url").value = localStorage.getItem("lk-url") || ""; $("f-url").onchange = e => localStorage.setItem("lk-url", e.target.value); } catch (_) {}
 
 // Playhead follows the audio. Clicking the timeline seeks.
 const audio = $("audio"), tl = $("timeline");
