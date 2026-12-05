@@ -17,10 +17,9 @@ AGENT = (
     "the visit, and a preferred day. Keep each reply to one or two short sentences."
 )
 CALLER = (
-    "You are a person phoning a clinic to book an appointment for a sore throat. You are "
-    "impatient: when the assistant talks for more than a few words, cut in and say what you "
-    "want. Your name is Wei Ling and you want Tuesday morning. Speak in short, natural "
-    "sentences. You are the customer, never the assistant. Wait for the assistant to greet you."
+    "You are a person phoning a clinic to book an appointment for a sore throat. Your name is "
+    "Wei Ling and you want Tuesday morning. Speak in short, natural sentences. You are the "
+    "customer, never the assistant. Wait for the assistant to greet you."
 )
 
 
@@ -34,7 +33,7 @@ def mint(room: str, identity: str) -> str:
 
 
 async def run_selftest(
-    room: str, out: Path, seconds: float, live_lines: list[dict] | None = None, caller_brief: str = CALLER
+    room: str, out: Path, seconds: float, live_lines: list[dict] | None = None, caller_brief: str = CALLER, manner=None
 ):
     url, key = os.environ["LIVEKIT_URL"], os.environ["GEMINI_API_KEY"]
     agent = asyncio.create_task(
@@ -47,7 +46,7 @@ async def run_selftest(
     await asyncio.sleep(2)
     caller = await run_call(
         url=url, token=mint(room, "test-caller"), api_key=key, instructions=caller_brief,
-        out_dir=out, max_seconds=seconds, label="caller", voice="Puck", live_lines=live_lines,
+        out_dir=out, max_seconds=seconds, label="caller", voice="Puck", live_lines=live_lines, manner=manner,
     )
     await agent
     return caller

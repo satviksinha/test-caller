@@ -16,6 +16,14 @@ Built in a day at JustBuildLah with Gemini 4, 5 December 2026.
 
 It tests an agent from the outside, so it works whatever the agent is built with.
 
+## Difficult callers
+
+A live voice model is polite: told to interrupt, it still waits its turn. So the difficult habits are done in code around the model.
+
+- **Interrupts.** A couple of seconds into the agent's reply, the caller stops being fed the agent's audio. Gemini hears the agent trail off and starts talking while the agent is still mid-sentence.
+- **Mumbles.** The caller's voice goes out at a fifth of the volume with blurred consonants.
+- **Pauses before answering.** Five seconds of real silence go down the line before each reply.
+
 ## Run it
 
 You need Python 3.12, [uv](https://docs.astral.sh/uv/), a Gemini API key and a LiveKit project.
@@ -33,6 +41,7 @@ Open http://localhost:8765 and press "Run a 40-second test call". With no agent 
 | Path | What it does |
 |---|---|
 | `app/caller.py` | The Gemini voice in the room, and the recording |
+| `app/manners.py` | Difficult ways of speaking: interrupts, mumbles, pauses |
 | `app/transport.py` | How audio reaches the agent. LiveKit today; one small interface |
 | `app/audio.py` | Finds speech in a track, mixes two tracks |
 | `app/scorer.py` | Reply delay and talk-over, measured from the two tracks |

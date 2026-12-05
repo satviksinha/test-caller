@@ -43,6 +43,7 @@ class DemoRequest(BaseModel):
     brief: str = ""
     caller: str = ""
     seconds: float = 40
+    manner: str = "plain"
 
 
 @app.post("/api/calls/selftest")
@@ -55,7 +56,7 @@ async def start_selftest(req: DemoRequest | None = None) -> dict:
         raise HTTPException(409, "A call is already running. Wait for it to finish.")
     req = req or DemoRequest()
     seconds = max(20, min(req.seconds, 120))
-    return {"id": calls.start_selftest(seconds, req.brief.strip(), req.caller.strip()[:60])}
+    return {"id": calls.start_selftest(seconds, req.brief.strip(), req.caller.strip()[:60], req.manner)}
 
 
 class CallRequest(BaseModel):
@@ -65,6 +66,7 @@ class CallRequest(BaseModel):
     seconds: float = 60
     name: str = ""
     caller: str = ""
+    manner: str = "plain"
 
 
 @app.post("/api/calls")
@@ -77,12 +79,12 @@ async def start_call(req: CallRequest) -> dict:
     if calls.busy():
         raise HTTPException(409, "A call is already running. Wait for it to finish.")
     seconds = max(10, min(req.seconds, 180))
-    return {"id": calls.start_call(req.url.strip(), req.token.strip(), req.brief.strip(), seconds, os.environ["GEMINI_API_KEY"], req.name.strip()[:60], req.caller.strip()[:60])}
+    return {"id": calls.start_call(req.url.strip(), req.token.strip(), req.brief.strip(), seconds, os.environ["GEMINI_API_KEY"], req.name.strip()[:60], req.caller.strip()[:60], req.manner)}
 
 
 @app.get("/api/defaults")
 def defaults() -> dict:
-    return {"brief": calls.DEFAULT_BRIEF}
+    return {"brief": calls.DEFAULT_BRIEF, "manners": calls.describe_all()}
 
 
 @app.get("/api/calls/{call_id}")

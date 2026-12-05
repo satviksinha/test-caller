@@ -196,6 +196,8 @@ const OWN_CALLERS = [
 // ---------- sidebar
 
 let calls = [], listTimer = null, current = null, viewTimer = null;
+let manners = [{ key: "plain", label: "Speaks normally", what: "Waits their turn and speaks clearly." }];
+const withManner = (c) => c.caller + (c.manner && c.manner !== manners[0].label ? ", " + c.manner.toLowerCase() : "");
 
 async function refreshList() {
   clearTimeout(listTimer);
@@ -208,7 +210,7 @@ async function refreshList() {
     else if (c.status === "failed") line = `<span class="mono live">failed</span>`;
     else if (c.findings == null) line = `<span class="mono">${when} · no report yet</span>`;
     else line = `<span class="mono">${when} · ${clock(c.seconds)} · ${c.findings} ${c.findings === 1 ? "finding" : "findings"}${c.worst != null ? " · slowest " + secs(c.worst) : ""}</span>`;
-    return `<button class="call ${c.id === current ? "on" : ""}" data-id="${esc(c.id)}"><b>${esc(c.target)}</b><span>${esc(c.caller)}</span>${line}</button>`;
+    return `<button class="call ${c.id === current ? "on" : ""}" data-id="${esc(c.id)}"><b>${esc(c.target)}</b><span>${esc(withManner(c))}</span>${line}</button>`;
   }).join("") : `<p class="soft" style="padding:4px 20px">No calls yet. Start one with the demo agent, which needs no setup.</p>`;
   $("calls").querySelectorAll(".call").forEach(b => b.onclick = () => { location.hash = "#call/" + b.dataset.id; });
   if (calls.some(c => c.status === "running" || c.status === "scoring")) listTimer = setTimeout(refreshList, 2000);
@@ -244,7 +246,11 @@ function viewNew(message) {
       <div id="custom" class="indent" hidden><label class="field"><span class="label">Describe the caller: who they are, what they want, how they behave</span><textarea id="f-brief" rows="4"></textarea></label></div>
     </div>
 
-    <div class="section"><div class="label"><i>03</i> How long?</div>
+    <div class="section"><div class="label"><i>03</i> How do they speak?</div>
+      ${manners.map((m, i) => `<label class="choice"><input type="radio" name="manner" value="${esc(m.key)}" ${i === 0 ? "checked" : ""}><div><b>${esc(m.label)}</b><span>${esc(m.what)}</span></div></label>`).join("")}
+    </div>
+
+    <div class="section"><div class="label"><i>04</i> How long?</div>
       <label class="field" style="max-width:220px;margin-top:4px"><select id="f-seconds"><option value="40">40 seconds</option><option value="60" selected>1 minute</option><option value="90">1 minute 30</option><option value="120">2 minutes</option></select></label>
     </div>
 
@@ -266,6 +272,7 @@ function viewNew(message) {
 
   $("start").onclick = async () => {
     const kind = agentKind(), pick = document.querySelector("input[name=caller]:checked").value, seconds = Number($("f-seconds").value);
+    const manner = document.querySelector("input[name=manner]:checked").value;
     const fail = (m) => { $("note").innerHTML = `<span class="error">${esc(m)}</span>`; };
     let brief, caller;
     if (pick === "custom") { brief = $("f-brief").value.trim(); caller = "Custom caller"; if (!brief) return fail("Describe the caller first."); if (!/never the/i.test(brief)) brief += TAIL; }
@@ -277,12 +284,12 @@ function viewNew(message) {
     $("start").disabled = true; $("note").textContent = "Connecting…";
     try {
       let res;
-      if (kind === "demo") res = await api("/api/calls/selftest", { brief, caller, seconds });
+      if (kind === "demo") res = await api("/api/calls/selftest", { brief, caller, seconds, manner });
       else {
         const url = $("f-url").value.trim(), token = $("f-token").value.trim();
         if (!url || !token) { $("start").disabled = false; return fail("Paste the LiveKit URL and a join token."); }
         try { localStorage.setItem("lk-url", url); localStorage.setItem("lk-name", $("f-name").value); localStorage.setItem("lk-about", $("f-about").value); } catch (_) {}
-        res = await api("/api/calls", { name: $("f-name").value, url, token, brief, caller, seconds });
+        res = await api("/api/calls", { name: $("f-name").value, url, token, brief, caller, seconds, manner });
       }
       await refreshList(); location.hash = "#call/" + res.id;
     } catch (e) { $("start").disabled = false; fail(e.message); }
@@ -301,7 +308,7 @@ function headHtml(d, kicker) {
   const c = calls.find(x => x.id === d.id);
   const when = c ? new Date(c.started * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
   return `<div class="label">${kicker}</div><h2>${esc(d.target)}</h2>
-    <div class="mono soft" style="font-size:13px">Caller: ${esc(d.caller || "Custom caller")}${d.seconds ? " · " + clock(d.seconds) : ""}${when ? " · " + when : ""}</div>`;
+    <div class="mono soft" style="font-size:13px">Caller: ${esc(withManner({ caller: d.caller || "Custom caller", manner: d.manner }))}${d.seconds ? " · " + clock(d.seconds) : ""}${when ? " · " + when : ""}</div>`;
 }
 
 function viewLive(d) {
@@ -365,6 +372,7 @@ function viewReport(d) {
   $("page").innerHTML = `${headHtml(d, "Report")}${body}
     <details class="section fold"><summary><div class="label">What was said</div></summary>${turnsHtml(d.transcript)}</details>
     <details class="section fold"><summary><div class="label">What the caller was told</div></summary><pre>${esc(d.caller_brief)}</pre>
+      ${d.manner_what ? `<div class="label">How they spoke</div><p style="margin:6px 0 14px">${esc(d.manner)}. ${esc(d.manner_what)}</p>` : ""}
       ${d.agent_brief ? `<div class="label">What the demo agent was told</div><pre>${esc(d.agent_brief)}</pre>` : ""}</details>
     <div class="player">
       <div><button class="btn ghost" id="pp">Play</button><div class="clock" id="clk">0:00 / ${clock(d.seconds)}</div></div>
@@ -388,7 +396,7 @@ function viewReport(d) {
     over += r.findings.map((f, i) => `<div class="pin" style="left:${pct(f.start)}">${i + 1}</div>`).join("");
   }
   $("over").innerHTML = over;
-  const step = d.seconds > 100 ? 20 : d.seconds > 45 ? 10 : 5;
+  const step = (d.seconds > 100 ? 20 : d.seconds > 45 ? 10 : 5) * (innerWidth < 640 ? 2 : 1);  // fewer time marks on a phone
   let ticks = ""; for (let s = 0; s <= d.seconds; s += step) ticks += `<span style="left:${pct(s)}">${clock(s)}</span>`;
   $("ticks").innerHTML = ticks;
 
@@ -443,7 +451,7 @@ function route() {
 }
 $("new-btn").onclick = () => { location.hash = "#new"; if (!current) viewNew(); };
 window.addEventListener("hashchange", route);
-refreshList().then(() => {
+Promise.all([refreshList(), api("/api/defaults").then(d => { if (d.manners && d.manners.length) manners = d.manners; }).catch(() => {})]).then(() => {
   // A first-time visitor lands on the form. A returning one lands on the latest report.
   if (!location.hash && calls.length) location.hash = "#call/" + calls[0].id; else route();
 });
