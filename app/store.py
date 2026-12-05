@@ -59,3 +59,21 @@ def all_calls() -> dict[str, float]:
             if blob.name.endswith("/" + MARKER):
                 found.setdefault(blob.name.split("/")[1], blob.updated.timestamp())
     return found
+
+
+def read_json(call_id: str, name: str):
+    """One small JSON file of a call, from disk or the bucket, without fetching the audio."""
+    import json
+
+    path = ROOT / call_id / name
+    if path.exists():
+        return json.loads(path.read_text())
+    if not bucket():
+        return None
+    blob = bucket().blob(f"{PREFIX}{call_id}/{name}")
+    if not blob.exists():
+        return None
+    text = blob.download_as_text()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return json.loads(text)

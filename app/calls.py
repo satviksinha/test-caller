@@ -16,16 +16,32 @@ ROOT = store.ROOT
 running: dict[str, dict] = {}
 
 
+def _headline(call_id: str) -> dict:
+    """What the call list shows for a finished call."""
+    meta = store.read_json(call_id, "meta.json") or {
+        "target": "Stand-in clinic agent" if call_id.startswith("selftest") else "Your agent"
+    }
+    report = store.read_json(call_id, "report.json")
+    line = {"target": meta["target"], "caller": meta.get("caller") or ("Impatient patient" if call_id.startswith("selftest") else "Custom caller")}
+    if report:
+        numbers = report["numbers"]
+        line.update(findings=len(report["findings"]), worst=numbers["reply_delay_worst"], seconds=numbers["call_seconds"])
+    return line
+
+
 def list_calls() -> list[dict]:
     calls = [
-        {"id": cid, "status": state["status"], "started": state["started"], "target": state["meta"]["target"]}
+        {
+            "id": cid, "status": state["status"], "started": state["started"], "limit": state["seconds"],
+            "target": state["meta"]["target"], "caller": state["meta"].get("caller") or "Custom caller",
+        }
         for cid, state in running.items()
+        if state["status"] != "done"
     ]
+    live = {c["id"] for c in calls}
     for call_id, saved in store.all_calls().items():
-        if call_id not in running:
-            local = ROOT / call_id
-            target = _meta(local)["target"] if local.exists() else ("Stand-in clinic agent" if call_id.startswith("selftest") else "Your agent")
-            calls.append({"id": call_id, "status": "done", "started": saved, "target": target})
+        if call_id not in live:
+            calls.append({"id": call_id, "status": "done", "started": saved, **_headline(call_id)})
     return sorted(calls, key=lambda c: c["started"], reverse=True)
 
 
@@ -89,8 +105,10 @@ def build_report(call_id: str) -> dict:
 def _meta(folder) -> dict:
     path = folder / "meta.json"
     if path.exists():
-        return json.loads(path.read_text())
-    return {"target": "Stand-in clinic agent", "caller_brief": CALLER, "agent_brief": AGENT}  # calls saved before meta existed
+        meta = json.loads(path.read_text())
+        meta.setdefault("caller", "Impatient patient" if folder.name.startswith("selftest") else "Custom caller")
+        return meta
+    return {"target": "Demo clinic agent", "caller": "Impatient patient", "caller_brief": CALLER, "agent_brief": AGENT}  # calls saved before meta existed
 
 
 def _finish(call_id: str, state: dict) -> None:
@@ -124,16 +142,20 @@ def _start(call_id: str, seconds: float, meta: dict, make_call) -> str:
     return call_id
 
 
-def start_selftest(seconds: float = 40) -> str:
+def start_selftest(seconds: float = 40, brief: str = "", caller: str = "") -> str:
     call_id = f"selftest-{int(time.time())}"
-    meta = {"target": "Stand-in clinic agent", "caller_brief": CALLER, "agent_brief": AGENT}
-    return _start(call_id, seconds, meta, lambda folder, lines: run_selftest(call_id, folder, seconds, live_lines=lines))
+    brief = brief or CALLER
+    meta = {"target": "Demo clinic agent", "caller": caller or "Impatient patient", "caller_brief": brief, "agent_brief": AGENT}
+    return _start(
+        call_id, seconds, meta,
+        lambda folder, lines: run_selftest(call_id, folder, seconds, live_lines=lines, caller_brief=brief),
+    )
 
 
-def start_call(url: str, token: str, brief: str, seconds: float, api_key: str, name: str = "") -> str:
+def start_call(url: str, token: str, brief: str, seconds: float, api_key: str, name: str = "", caller: str = "") -> str:
     """Call an agent the user pointed us at. The token decides which room, and nothing else is reachable."""
     call_id = f"call-{int(time.time())}"
-    meta = {"target": name or "Your agent", "caller_brief": brief, "agent_brief": None}
+    meta = {"target": name or "Your agent", "caller": caller or "Custom caller", "caller_brief": brief, "agent_brief": None}
     return _start(
         call_id, seconds, meta,
         lambda folder, lines: run_call(

@@ -33,7 +33,9 @@ def mint(room: str, identity: str) -> str:
     )
 
 
-async def run_selftest(room: str, out: Path, seconds: float, live_lines: list[dict] | None = None):
+async def run_selftest(
+    room: str, out: Path, seconds: float, live_lines: list[dict] | None = None, caller_brief: str = CALLER
+):
     url, key = os.environ["LIVEKIT_URL"], os.environ["GEMINI_API_KEY"]
     agent = asyncio.create_task(
         run_call(
@@ -44,7 +46,7 @@ async def run_selftest(room: str, out: Path, seconds: float, live_lines: list[di
     )
     await asyncio.sleep(2)
     caller = await run_call(
-        url=url, token=mint(room, "test-caller"), api_key=key, instructions=CALLER,
+        url=url, token=mint(room, "test-caller"), api_key=key, instructions=caller_brief,
         out_dir=out, max_seconds=seconds, label="caller", voice="Puck", live_lines=live_lines,
     )
     await agent
