@@ -191,8 +191,8 @@ async def start_batch(req: BatchRequest) -> dict:
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
-    except OSError as exc:  # the session endpoint could not be reached
-        raise HTTPException(502, f"The session endpoint did not answer: {exc}"[:200]) from None
+    except Exception as exc:  # the session endpoint could not be reached, or answered badly
+        raise HTTPException(502, f"The session endpoint did not answer properly: {type(exc).__name__}: {exc}"[:200]) from None
     return {"id": first, "queued": len(callers) - 1}
 
 

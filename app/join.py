@@ -5,6 +5,7 @@ a session. Point the caller at it and every call starts a fresh session, which i
 what running several callers in a row needs. A pasted token opens one session only.
 """
 
+import http.client
 import ipaddress
 import json
 import os
@@ -59,7 +60,14 @@ def fetch_seat(endpoint: str, auth: str = "", url: str = "") -> tuple[str, str]:
         headers["authorization"] = auth
     request = urllib.request.Request(endpoint, data=b"{}", headers=headers, method="POST")
     with urllib.request.build_opener(_NoRedirects).open(request, timeout=45) as reply:
-        data = json.loads(reply.read(1_000_000))
+        try:
+            raw = reply.read(1_000_000)
+        except http.client.IncompleteRead as cut:  # a reply with no length can end early through a proxy
+            raw = cut.partial
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise ValueError("The session endpoint replied, but not with JSON.") from None
     token, url = find(data, TOKEN_KEYS), find(data, URL_KEYS) or url
     if not token:
         raise ValueError("The session endpoint replied, but there was no join token in the reply.")
