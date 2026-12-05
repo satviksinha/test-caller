@@ -95,6 +95,18 @@ def agent_summary(target: str) -> dict:
     }
 
 
+def ask_agent(target: str, question: str, api_key: str) -> dict:
+    from app import search
+
+    ids, labels = [], {}
+    for call_id in store.all_calls():
+        head = _headline(call_id)
+        if head["target"] == target and head.get("findings") is not None:
+            ids.append(call_id)
+            labels[call_id] = {"caller": head["caller"], "manner": head.get("manner")}
+    return search.ask(ids, labels, question, api_key)
+
+
 def list_calls() -> list[dict]:
     calls = [
         {

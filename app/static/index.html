@@ -36,17 +36,19 @@
   .btn.wide { width: 100%; }
   .side .label { padding: 16px 20px 6px; }
   .calls { overflow-y: auto; flex: 1; min-height: 0; }
-  .call { display: block; width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--faint); border-left: 3px solid transparent; padding: 11px 20px 11px 17px; cursor: pointer; }
+  .call { display: block; width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--faint); border-left: 3px solid transparent; padding: 7px 20px 7px 37px; cursor: pointer; position: relative; }
+  .call::before { content: ""; position: absolute; left: 22px; top: 0; bottom: 0; border-left: 1px solid var(--rule); }
   .call:hover { background: var(--faint); }
   .call.on { border-left-color: var(--accent); background: var(--sheet); }
-  .call b { display: block; font-size: 15px; font-weight: 600; }
-  .call span { display: block; font-size: 14px; color: var(--soft); }
-  .call .mono { font-size: 11px; margin-top: 3px; }
+  .call b { display: block; font-size: 13px; font-weight: 500; line-height: 1.35; }
+  .call span { display: block; font-size: 13px; color: var(--soft); }
+  .call .mono { font-size: 10px; margin-top: 2px; }
   .call .live { color: var(--accent); }
-  .agent { display: block; width: 100%; text-align: left; background: var(--faint); border: 0; border-bottom: 1px solid var(--rule); border-left: 3px solid transparent; padding: 10px 20px 9px 17px; cursor: pointer; }
+  .agent { display: block; width: 100%; text-align: left; background: var(--faint); border: 0; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); border-left: 3px solid transparent; padding: 12px 20px 10px 17px; cursor: pointer; margin-top: 10px; }
+  .agent:first-child { margin-top: 0; border-top: 0; }
   .agent:hover { background: var(--rule); }
   .agent.on { border-left-color: var(--accent); }
-  .agent b { display: block; font-size: 15px; font-weight: 700; }
+  .agent b { display: block; font-size: 16px; font-weight: 700; }
   .agent span { font-size: 11px; color: var(--soft); }
   .pattern { border-bottom: 1px solid var(--faint); }
   .pattern > summary { display: grid; grid-template-columns: 92px 1fr; gap: 0 12px; padding: 13px 0; cursor: pointer; list-style: none; }
@@ -618,6 +620,11 @@ async function viewAgent(name) {
       <div><b>${n.talk_over_count}</b><span>times both talked at once${n.talk_over_count ? ", " + secs(n.talk_over_seconds) + " in all" : ""}</span></div>
       <div><b>${secs(n.first_word)}</b><span>typical wait for the agent's first word</span></div>
     </div>
+    <div class="section"><div class="label">Ask about these calls</div>
+      <form id="ask" class="go" style="margin-top:4px"><input id="q" style="flex:1;min-width:240px;padding:10px 12px;border:1px solid var(--rule);border-radius:2px;background:#fff;font:16px/1.4 var(--serif)" placeholder="Where does the agent talk over the caller?" autocomplete="off"><button class="btn">Find moments</button></form>
+      <div class="soft" style="font-size:14px;margin-top:8px">Try: ${["Where does the agent repeat a question?", "Where does the caller ask for the answer?", "Where is there a long silence?"].map(x => `<a href="#" class="eg">${esc(x)}</a>`).join(" · ")}</div>
+      <div id="answer"></div>
+    </div>
     <div class="section"><div class="label">What keeps going wrong <i>${a.patterns.length}</i></div>
       ${a.patterns.length ? a.patterns.map(p => `<details class="pattern"><summary>
           <span class="reach">${p.calls} of ${n.reported} calls<i><b style="width:${100 * p.calls / Math.max(1, n.reported)}%"></b></i></span>
@@ -630,6 +637,24 @@ async function viewAgent(name) {
       ${a.runs.map(r => `<a class="run" href="#call/${encodeURIComponent(r.id)}"><span><b>${esc(withManner(r))}</b>${r.summary ? `<p>${esc(r.summary)}</p>` : r.report ? "" : `<p>No report yet.</p>`}</span>
         <span class="mono soft" style="font-size:12px;text-align:right">${when(r.started)}${r.report ? `<br>${r.findings} ${r.findings === 1 ? "finding" : "findings"} · slowest ${secs(r.worst)}` : ""}</span></a>`).join("")}
     </div>`;
+  wireAsk(name);
+}
+
+function wireAsk(name) {
+  const at = (m) => `#call/${encodeURIComponent(m.call_id)}@${m.start},${m.end}`;
+  async function go(question) {
+    if (!question) return;
+    $("answer").innerHTML = `<p class="soft">Gemini is listening to the calls for that. The first search of an agent indexes every turn, which takes about half a minute.</p>`;
+    let r;
+    try { r = await api("/api/agents/ask", { name, question }); } catch (e) { $("answer").innerHTML = `<p class="error">${esc(e.message)}</p>`; return; }
+    if (currentAgent !== name) return;
+    $("answer").innerHTML = `<p class="lead" style="font-size:17px">${esc(r.answer)}</p>`
+      + r.moments.map(m => `<a class="hit" href="${at(m)}"><span class="play">&#9654; ${clock(m.start)}</span>
+          <span><b>${esc(m.why)}</b> <span class="mono soft" style="font-size:12px">${esc(withManner(m))}</span></span></a>`).join("")
+      + (r.searched ? `<p class="mono soft" style="font-size:11px;margin-top:10px">Searched ${r.searched} moments across ${r.calls} calls by their sound with ${"gemini-embedding-2"}, then checked the closest by listening.</p>` : "");
+  }
+  $("ask").onsubmit = (e) => { e.preventDefault(); go($("q").value.trim()); };
+  document.querySelectorAll(".eg").forEach(a => a.onclick = (e) => { e.preventDefault(); $("q").value = a.textContent; go(a.textContent); });
 }
 
 function route() {

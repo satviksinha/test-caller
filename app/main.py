@@ -210,6 +210,23 @@ async def agent_summary(name: str) -> dict:
     return summary
 
 
+class AskRequest(BaseModel):
+    name: str
+    question: str
+
+
+@app.post("/api/agents/ask")
+async def ask_agent(req: AskRequest) -> dict:
+    """Find the moments across one agent's calls that show what the tester asks about."""
+    question = req.question.strip()[:300]
+    if not question:
+        raise HTTPException(400, "Ask a question first.")
+    try:
+        return await asyncio.to_thread(calls.ask_agent, req.name, question, os.environ["GEMINI_API_KEY"])
+    except Exception as exc:
+        raise HTTPException(502, f"Gemini could not search the calls: {type(exc).__name__}"[:200]) from exc
+
+
 @app.get("/api/calls/{call_id}")
 def get_call(call_id: str) -> dict:
     if "/" in call_id or ".." in call_id:

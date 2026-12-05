@@ -20,6 +20,8 @@ It tests an agent from the outside, so it works whatever the agent is built with
 
 The call list is grouped by agent. Each agent has a page that pools every call to it: the typical reply delay across calls, and what keeps going wrong, grouped by kind and ranked by how many calls it showed up in. Each finding plays its moment in the recording.
 
+You can also ask about an agent's calls in your own words, such as "where does the caller ask for the answer?". Every turn of every call, and every finding, is cut into a short clip of both sides and embedded as audio with `gemini-embedding-2`, so the question is matched against how the call sounded. The closest eight clips go to `gemini-4-hydrogen`, which listens and keeps only the ones that really show it. Each moment plays from the right spot.
+
 While a call runs you hear both sides live, about half a second behind. Sound starts when you start the calls and follows the queue from one call to the next; a Mute button turns it off. The caller mixes the two tracks as it goes and the page plays them as they arrive.
 
 ## Who should call?
@@ -78,6 +80,7 @@ uv run python tests/test_join.py
 | `tests/test_scorer.py` | The scorer checked on tracks where the answer is known |
 | `app/planner.py` | Gemini proposes callers from what the agent is for |
 | `tests/test_planner.py` | The step that makes proposed callers safe to run |
+| `app/search.py` | Indexes call moments as audio with Gemini embeddings and answers questions about them |
 | `app/join.py` | Asks your app's session endpoint for a fresh seat before each call |
 | `tests/test_join.py` | Reading an endpoint's reply, and which addresses are refused |
 | `app/selftest.py` | The demo agent and a caller to test it with |
