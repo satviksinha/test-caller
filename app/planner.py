@@ -30,9 +30,13 @@ class Plan(BaseModel):
     callers: list[Proposed]
 
 
-def _prompt(about: str, instructions: str, count: int) -> str:
+def _prompt(about: str, instructions: str, count: int, has_picture: bool = False) -> str:
     ways = "\n".join(f"- {m.key}: {m.label}. {m.what}" for m in MANNERS.values())
     told = f"\nThe agent's own instructions:\n{instructions}\n" if instructions else ""
+    if has_picture:
+        unseen = "The attached picture is what the agent shows its users on screen. The caller will be shown it too, so a caller may talk about what is really in it. Do not invent anything else the caller would have to see."
+    else:
+        unseen = "The caller is a voice on the line and nothing more. It cannot see a screen, a picture or a document the agent shows its users. Never invent what such a thing contains: use only details given above, and where none are given, have the caller speak about it in general terms."
     return f"""You plan test calls for a voice agent. A test caller is an AI voice that phones the agent and plays a person, so the team can hear how the agent copes before real users do.
 
 What the agent is for:
@@ -40,7 +44,7 @@ What the agent is for:
 {told}
 Propose {count} test callers. Each one is a person who would really use this agent, behaving in a way that could expose a different weakness. Aim them at this agent in particular: at the rules in its instructions, the details it has to collect, the things it must refuse, and the kinds of people it serves. Do not propose abusive callers or anything a real user would not do.
 
-The caller is a voice on the line and nothing more. It cannot see a screen, a picture or a document the agent shows its users. Never invent what such a thing contains: use only details given above, and where none are given, have the caller speak about it in general terms.
+{unseen}
 
 Each caller also has a way of speaking, done by the test rig and not by the caller's script. The ways are:
 {ways}
@@ -74,12 +78,12 @@ def clean(proposed: list[dict], count: int = MAX_CALLERS) -> list[dict]:
     return callers[: max(1, min(count, MAX_CALLERS))]
 
 
-def plan(about: str, instructions: str, count: int, api_key: str) -> list[dict]:
+def plan(about: str, instructions: str, count: int, api_key: str, picture: bytes | None = None) -> list[dict]:
     count = max(1, min(count, MAX_CALLERS))
     client = genai.Client(api_key=api_key)
     response = client.models.generate_content(
         model=PLAN_MODEL,
-        contents=_prompt(about.strip(), instructions.strip(), count),
+        contents=([types.Part.from_bytes(data=picture, mime_type="image/jpeg")] if picture else []) + [_prompt(about.strip(), instructions.strip(), count, bool(picture))],
         config=types.GenerateContentConfig(response_mime_type="application/json", response_schema=Plan),
     )
     return clean(json.loads(response.text)["callers"], count)

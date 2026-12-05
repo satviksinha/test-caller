@@ -81,6 +81,7 @@ async def run_call(
     live_lines: list[dict] | None = None,
     hello_after: float | None = 6,
     manner: Manner | None = None,
+    sees: bytes | None = None,
 ) -> CallResult:
     """Talk until the time limit or until the other side leaves, and save both sides.
 
@@ -89,11 +90,14 @@ async def run_call(
     Pass a list as `live_lines` to watch the transcript fill in during the call.
     If the line is silent for `hello_after` seconds at the start, the caller says
     hello, as a person would. `manner` is a difficult way of speaking, done by
-    changing what the model hears and how its voice goes out.
+    changing what the model hears and how its voice goes out. `sees` is a JPEG of
+    what the agent shows its users, handed to the caller so it can talk about it.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     manner = manner or MANNERS["plain"]
     instructions = instructions + manner.brief
+    if sees:
+        instructions += " You have been given a picture. It is what the agent is showing you on your screen during this call. When you talk about it, describe only what is really in it."
     if transport is None:
         transport = LiveKitTransport(url, token, label)
     # The SDK default API version rejects live sessions with a 404; v1beta accepts them.
@@ -218,6 +222,15 @@ async def run_call(
                         sound["spoke"] = True
                         await transport.speak(pcm)
 
+        if sees:
+            # Context, not a turn: the caller can look at it but is not asked to speak yet.
+            await session.send_client_content(
+                turns=types.Content(role="user", parts=[
+                    types.Part.from_bytes(data=sees, mime_type="image/jpeg"),
+                    types.Part(text="(This picture is on your screen for the whole call. Do not speak yet.)"),
+                ]),
+                turn_complete=False,
+            )
         tasks = [asyncio.create_task(listen()), asyncio.create_task(speak())]
         if opening_cue:
             await session.send_realtime_input(text=opening_cue)

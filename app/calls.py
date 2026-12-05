@@ -6,7 +6,7 @@ import time
 
 import os
 
-from app import audio, listener, scorer, store
+from app import audio, join, listener, scorer, store
 from app.caller import run_call
 from app.manners import MANNERS, describe_all
 from app.selftest import AGENT, CALLER, run_selftest
@@ -137,27 +137,28 @@ def busy() -> bool:
     return _active() or bool(queue)
 
 
-def start_batch(
+async def start_batch(
     callers: list[dict], seconds: float, api_key: str, *, demo: bool, name: str = "", url: str = "",
-    tokens: list[str] | None = None, agent_brief: str = "",
+    tokens: list[str] | None = None, endpoint: str = "", auth: str = "", agent_brief: str = "", sees: bytes | None = None,
 ) -> str:
     """Run several callers one after another. The first starts now, the rest wait their turn.
 
-    Calls to the user's own agent each need their own join token, because a token
-    opens one session.
+    Each call to the user's own agent needs its own session. With a session endpoint the
+    caller asks for one as its turn comes. Without, it needs one pasted token per call.
     """
     jobs = []
     for i, c in enumerate(callers):
         manner = MANNERS.get(c["manner"], MANNERS["plain"])
-        if demo:
-            start = lambda c=c: start_selftest(seconds, c["brief"], c["name"], c["manner"])  # noqa: E731
-        else:
-            start = lambda c=c, token=tokens[i]: start_call(  # noqa: E731
-                url, token, c["brief"], seconds, api_key, name, c["name"], c["manner"], agent_brief
-            )
+
+        async def start(c=c, i=i) -> str:
+            if demo:
+                return start_selftest(seconds, c["brief"], c["name"], c["manner"])
+            seat_url, token = await asyncio.to_thread(join.fetch_seat, endpoint, auth, url) if endpoint else (url, tokens[i])
+            return start_call(seat_url, token, c["brief"], seconds, api_key, name, c["name"], c["manner"], agent_brief, sees)
+
         jobs.append({"target": "Demo clinic agent" if demo else name or "Your agent", "caller": c["name"], "manner": manner.label, "start": start})
     first, *rest = jobs
-    call_id = first["start"]()
+    call_id = await first["start"]()
     queue.extend(rest)
     if rest:
         running[call_id]["drain"] = asyncio.create_task(_drain())
@@ -170,20 +171,28 @@ async def _drain() -> None:
         await asyncio.sleep(1)
         if _active():
             continue
-        job = queue.pop(0)
+        job = queue[0]  # stays in the queue while its seat is fetched, so the app never looks idle between calls
         try:
-            job["start"]()
-        except Exception as exc:  # one caller failing to start should not strand the rest
-            print(f"queued call did not start: {type(exc).__name__}: {exc}")
+            await job["start"]()
+        except Exception as exc:  # one caller failing to start should not strand the rest, and should be seen
+            running[f"call-{int(time.time())}"] = {
+                "status": "failed", "started": time.time(), "seconds": 0, "lines": [], "error": f"Could not start: {exc}"[:300],
+                "meta": {"target": job["target"], "caller": job["caller"], "manner": job["manner"]},
+            }
+        finally:
+            queue.pop(0)
 
 
-def _start(call_id: str, seconds: float, meta: dict, make_call) -> str:
+def _start(call_id: str, seconds: float, meta: dict, make_call, sees: bytes | None = None) -> str:
     state = {"status": "running", "started": time.time(), "seconds": seconds, "lines": [], "meta": meta}
     running[call_id] = state
 
     async def go() -> None:
         try:
             folder = ROOT / call_id
+            if sees:
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / "seen.jpg").write_bytes(sees)
             await make_call(folder, state["lines"])
             (folder / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
             audio.mix_stereo(folder / "caller-spoke.wav", folder / "caller-heard.wav", folder / "both.wav")
@@ -212,19 +221,20 @@ def start_selftest(seconds: float = 40, brief: str = "", caller: str = "", manne
 
 def start_call(
     url: str, token: str, brief: str, seconds: float, api_key: str, name: str = "", caller: str = "", manner_key: str = "plain",
-    agent_brief: str = "",
+    agent_brief: str = "", sees: bytes | None = None,
 ) -> str:
     """Call an agent the user pointed us at. The token decides which room, and nothing else is reachable."""
     call_id = f"call-{int(time.time())}"
     manner = MANNERS.get(manner_key, MANNERS["plain"])
     meta = {
         "target": name or "Your agent", "caller": caller or "Custom caller", "caller_brief": brief, "agent_brief": agent_brief or None,
-        "manner": manner.label, "manner_what": manner.what,
+        "manner": manner.label, "manner_what": manner.what, "sees": bool(sees),
     }
     return _start(
         call_id, seconds, meta,
         lambda folder, lines: run_call(
             api_key=api_key, instructions=brief, out_dir=folder, url=url, token=token,
-            max_seconds=seconds, voice="Puck", live_lines=lines, manner=manner,
+            max_seconds=seconds, voice="Puck", live_lines=lines, manner=manner, sees=sees,
         ),
+        sees,
     )

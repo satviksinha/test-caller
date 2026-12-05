@@ -88,11 +88,15 @@ Also give a two-sentence summary of how the agent did, and up to three short thi
 
 def listen(folder: Path, turns: list[dict], transcript: list[dict], caller_brief: str, agent_brief: str | None, api_key: str) -> dict:
     client = genai.Client(api_key=api_key)
+    seen = folder / "seen.jpg"
+    picture = [types.Part.from_bytes(data=seen.read_bytes(), mime_type="image/jpeg")] if seen.exists() else []
+    note = "\n\nThe attached picture is what the agent was showing on screen during the call. The caller could see it too." if picture else ""
     response = client.models.generate_content(
         model=LISTEN_MODEL,
         contents=[
             types.Part.from_bytes(data=_mono_wav(folder), mime_type="audio/wav"),
-            _prompt(turns, transcript, caller_brief, agent_brief),
+            *picture,
+            _prompt(turns, transcript, caller_brief, agent_brief) + note,
         ],
         config=types.GenerateContentConfig(response_mime_type="application/json", response_schema=Heard),
     )

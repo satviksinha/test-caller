@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import os
 from pathlib import Path
 
@@ -10,11 +11,24 @@ from pydantic import BaseModel
 
 load_dotenv(Path(__file__).parent.parent / ".env")
 
-from app import calls, planner, store  # noqa: E402
+from app import calls, join, planner, store  # noqa: E402
 from app.selftest import AGENT  # noqa: E402
 from app.tone import play_tone  # noqa: E402
 
 STATIC = Path(__file__).parent / "static"
+
+
+def picture(data: str) -> bytes | None:
+    """The JPEG the page sent as what the agent's users see, or nothing."""
+    if not data:
+        return None
+    try:
+        raw = base64.b64decode(data.split(",", 1)[-1], validate=True)
+    except ValueError:
+        raise HTTPException(400, "The picture could not be read.") from None
+    if not raw.startswith(b"\xff\xd8") or len(raw) > 3_000_000:
+        raise HTTPException(400, "The picture should be a JPEG under 3 MB.")
+    return raw
 
 app = FastAPI(title="Test Caller")
 
@@ -61,8 +75,11 @@ async def start_selftest(req: DemoRequest | None = None) -> dict:
 
 
 class CallRequest(BaseModel):
-    url: str
-    token: str
+    url: str = ""
+    token: str = ""
+    endpoint: str = ""
+    auth: str = ""
+    image: str = ""
     brief: str
     seconds: float = 60
     name: str = ""
@@ -73,14 +90,28 @@ class CallRequest(BaseModel):
 @app.post("/api/calls")
 async def start_call(req: CallRequest) -> dict:
     """Call the agent in the room this token opens."""
-    if not req.url.startswith(("wss://", "ws://")):
-        raise HTTPException(400, "The LiveKit URL should start with wss://")
-    if not req.token.strip() or not req.brief.strip():
-        raise HTTPException(400, "A join token and a caller brief are both needed.")
+    url, token, sees = req.url.strip(), req.token.strip(), picture(req.image)
+    if not req.brief.strip():
+        raise HTTPException(400, "A caller brief is needed.")
     if calls.busy():
         raise HTTPException(409, "A call is already running. Wait for it to finish.")
+    if req.endpoint.strip():
+        url, token = await seat(req.endpoint.strip(), req.auth.strip(), url)
+    if not url.startswith(("wss://", "ws://")):
+        raise HTTPException(400, "The LiveKit URL should start with wss://")
+    if not token:
+        raise HTTPException(400, "A join token or a session endpoint is needed.")
     seconds = max(10, min(req.seconds, 180))
-    return {"id": calls.start_call(req.url.strip(), req.token.strip(), req.brief.strip(), seconds, os.environ["GEMINI_API_KEY"], req.name.strip()[:60], req.caller.strip()[:60], req.manner)}
+    return {"id": calls.start_call(url, token, req.brief.strip(), seconds, os.environ["GEMINI_API_KEY"], req.name.strip()[:60], req.caller.strip()[:60], req.manner, sees=sees)}
+
+
+async def seat(endpoint: str, auth: str, url: str) -> tuple[str, str]:
+    try:
+        return await asyncio.to_thread(join.fetch_seat, endpoint, auth, url)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    except Exception as exc:
+        raise HTTPException(502, f"The session endpoint did not answer: {type(exc).__name__}: {exc}"[:200]) from None
 
 
 class PlanRequest(BaseModel):
@@ -88,18 +119,20 @@ class PlanRequest(BaseModel):
     about: str = ""
     instructions: str = ""
     count: int = 3
+    image: str = ""
 
 
 @app.post("/api/plan")
 async def make_plan(req: PlanRequest) -> dict:
     """Gemini reads what the agent is for and proposes callers. Nothing is called yet."""
-    about, instructions = req.about.strip()[:500], req.instructions.strip()[:20000]
+    about, instructions = req.about.strip()[:1000], req.instructions.strip()[:20000]
+    sees = None if req.demo else picture(req.image)
     if req.demo:
         about, instructions = "A phone booking assistant for a family clinic.", AGENT
     if not about and not instructions:
         raise HTTPException(400, "Say what the agent is for, or paste its instructions.")
     try:
-        callers = await asyncio.to_thread(planner.plan, about, instructions, req.count, os.environ["GEMINI_API_KEY"])
+        callers = await asyncio.to_thread(planner.plan, about, instructions, req.count, os.environ["GEMINI_API_KEY"], sees)
     except Exception as exc:
         raise HTTPException(502, f"Gemini could not plan the callers: {type(exc).__name__}") from exc
     if not callers:
@@ -120,6 +153,9 @@ class BatchRequest(BaseModel):
     name: str = ""
     url: str = ""
     tokens: list[str] = []
+    endpoint: str = ""
+    auth: str = ""
+    image: str = ""
     agent_brief: str = ""
 
 
@@ -134,17 +170,29 @@ async def start_batch(req: BatchRequest) -> dict:
         missing = [k for k in ("GEMINI_API_KEY", "LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET") if not os.environ.get(k)]
         if missing:
             raise HTTPException(503, "This server is missing settings for the demo agent: " + ", ".join(missing))
+    elif req.endpoint.strip():
+        try:
+            join.check(req.endpoint.strip())
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
     else:
         if not req.url.startswith(("wss://", "ws://")):
             raise HTTPException(400, "The LiveKit URL should start with wss://")
         if len(tokens) < len(callers):
-            raise HTTPException(400, f"Each call needs its own join token: {len(callers)} needed, {len(tokens)} given.")
+            raise HTTPException(400, f"Each call needs its own join token: {len(callers)} needed, {len(tokens)} given. A session endpoint avoids this.")
     if calls.busy():
         raise HTTPException(409, "A call is already running. Wait for it to finish.")
-    first = calls.start_batch(
-        callers, max(20, min(req.seconds, 180)), os.environ["GEMINI_API_KEY"], demo=req.demo,
-        name=req.name.strip()[:60], url=req.url.strip(), tokens=tokens, agent_brief=req.agent_brief.strip()[:20000],
-    )
+    sees = None if req.demo else picture(req.image)
+    try:
+        first = await calls.start_batch(
+            callers, max(20, min(req.seconds, 180)), os.environ["GEMINI_API_KEY"], demo=req.demo,
+            name=req.name.strip()[:60], url=req.url.strip(), tokens=tokens, endpoint=req.endpoint.strip(), auth=req.auth.strip(),
+            agent_brief=req.agent_brief.strip()[:20000], sees=sees,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    except OSError as exc:  # the session endpoint could not be reached
+        raise HTTPException(502, f"The session endpoint did not answer: {exc}"[:200]) from None
     return {"id": first, "queued": len(callers) - 1}
 
 

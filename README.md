@@ -44,11 +44,21 @@ uv run uvicorn app.main:app --port 8765
 
 Open http://localhost:8765 and start a call. With no agent of your own, the caller talks to the demo agent: a second Gemini voice playing a clinic booking assistant.
 
-To test your own agent, choose "My own agent" and paste your LiveKit server address and a join token for a test user. Your app already makes one each time a user starts a session. The caller takes that user's seat in that one room. Running several callers needs one token per call.
+## Test your own agent
+
+Choose "My own agent". The caller needs a seat in a room with your agent, and there are two ways to give it one.
+
+- **Paste a join token.** Your app already makes one each time a user starts a session. The caller takes that user's seat in that one room. One token opens one session, so this suits a single call.
+- **Give a session endpoint.** This is the address your own app calls to start a session. Before every call the caller sends it a POST and reads a join token from the JSON that comes back (`token` or `participantToken`, with `url` or `serverUrl` for the LiveKit address). Each caller then starts its own fresh session, which is what running several in a row needs. If the endpoint needs signing in, give it an Authorization header.
+
+If your agent shows its users something, such as a photograph to talk about, upload it as "What your users see". The caller is shown the picture and can talk about what is really in it. The planner and the listening pass see it too, so the report judges the agent against what was on screen.
+
+The hosted site only calls public https endpoints. To reach an agent on your own machine, run Test Caller locally.
 
 ```bash
 uv run python tests/test_scorer.py
 uv run python tests/test_planner.py
+uv run python tests/test_join.py
 ```
 
 ## Layout
@@ -64,6 +74,8 @@ uv run python tests/test_planner.py
 | `tests/test_scorer.py` | The scorer checked on tracks where the answer is known |
 | `app/planner.py` | Gemini proposes callers from what the agent is for |
 | `tests/test_planner.py` | The step that makes proposed callers safe to run |
+| `app/join.py` | Asks your app's session endpoint for a fresh seat before each call |
+| `tests/test_join.py` | Reading an endpoint's reply, and which addresses are refused |
 | `app/selftest.py` | The demo agent and a caller to test it with |
 | `app/calls.py` | Lists calls, describes one for the page, starts a call or a queue of them |
 | `app/store.py` | Recordings on disk and in Cloud Storage |

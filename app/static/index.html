@@ -207,6 +207,7 @@ const OWN_CALLERS = [
 // ---------- sidebar
 
 let calls = [], listTimer = null, current = null, viewTimer = null;
+let seen = "";   // what the agent shows its users, as a small JPEG
 let plan = [], planFor = null;   // callers Gemini proposed, and which agent they were proposed for
 const inFlight = (c) => c.status === "running" || c.status === "scoring" || c.status === "queued";
 let manners = [{ key: "plain", label: "Speaks normally", what: "Waits their turn and speaks clearly." }];
@@ -250,7 +251,12 @@ function viewNew(message) {
         <label class="field"><span class="label">What is it for? One line.</span><input id="f-about" style="font:15px/1.45 var(--serif)" placeholder="An oral exam tutor for primary school English" autocomplete="off"></label>
         <label class="field"><span class="label">LiveKit URL</span><input id="f-url" placeholder="wss://your-project.livekit.cloud" autocomplete="off"></label>
         <label class="field"><span class="label">Join token</span><textarea id="f-token" rows="2" style="font:14px/1.4 var(--mono)" placeholder="eyJ…" autocomplete="off"></textarea></label>
-        <p class="help" style="margin-top:6px">Running several callers? Paste one token per line. Each call needs its own session.</p>
+        <p class="help" style="margin-top:6px">Running several callers? Paste one token per line, or use a session endpoint below.</p>
+        <label class="field"><span class="label">Or a session endpoint</span><input id="f-endpoint" placeholder="https://your-app.example/api/session" autocomplete="off"></label>
+        <p class="help" style="margin-top:6px">The address your own app calls to start a session. The caller asks it for a fresh join token before every call, so each caller starts its own session. It should answer a POST with JSON that holds a <span class="mono">token</span> and a <span class="mono">url</span>.</p>
+        <label class="field"><span class="label">Authorization header for the endpoint, if it needs one</span><input id="f-auth" placeholder="Bearer …" autocomplete="off"></label>
+        <label class="field"><span class="label">What your users see, if the agent shows them something</span><input id="f-image" type="file" accept="image/*"></label>
+        <p class="help" style="margin-top:6px" id="image-note">A picture or a screenshot. The caller is shown it, so it can talk about what is really there.</p>
         <details class="help"><summary>Where do I find these?</summary>
           <p>Your app already makes a join token every time a user starts a session with your agent. Start a session as a test user, copy the token your app hands the browser, and paste it here with your LiveKit server address.</p>
           <p>The caller joins that one room, in the seat a real user would take. It cannot reach anything else, and it never sees your code.</p></details>
@@ -323,13 +329,29 @@ function viewNew(message) {
     if (kind === "own" && !about && !instructions) { $("plan-note").innerHTML = `<span class="error">Say what your agent is for, or paste its instructions.</span>`; return; }
     $("suggest").disabled = true; $("plan-note").textContent = "Gemini is reading about the agent. About 15 seconds.";
     try {
-      const res = await api("/api/plan", { demo: kind === "demo", about, instructions, count: 3 });
+      const res = await api("/api/plan", { demo: kind === "demo", about, instructions, count: 3, image: kind === "own" ? seen : "" });
       plan = res.callers.map(c => ({ ...c, on: true })); planFor = kind; $("plan-note").textContent = "Edit anything, or untick a caller to leave it out.";
     } catch (e) { $("plan-note").innerHTML = `<span class="error">${esc(e.message)}</span>`; }
     $("suggest").disabled = false; sync();
   };
   document.querySelectorAll("input[name=agent]").forEach(r => r.onchange = () => { $("own").hidden = agentKind() !== "own"; drawCallers(); });
   drawCallers();
+  $("f-image").onchange = () => {
+    const file = $("f-image").files[0]; seen = "";
+    if (!file) { $("image-note").textContent = "No picture."; return; }
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, 1024 / Math.max(img.width, img.height)), c = document.createElement("canvas");
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      seen = c.toDataURL("image/jpeg", 0.85); URL.revokeObjectURL(img.src);
+      $("image-note").innerHTML = `<img src="${seen}" alt="" style="max-height:110px;display:block;margin:4px 0;border:1px solid var(--rule)">The caller will be shown this picture.`;
+    };
+    img.onerror = () => { $("image-note").innerHTML = `<span class="error">That file could not be read as a picture.</span>`; };
+    img.src = URL.createObjectURL(file);
+  };
+  if (seen) $("image-note").innerHTML = `<img src="${seen}" alt="" style="max-height:110px;display:block;margin:4px 0;border:1px solid var(--rule)">The caller will be shown this picture.`;
+  try { $("f-endpoint").value = localStorage.getItem("lk-endpoint") || ""; } catch (_) {}
   try { $("f-url").value = localStorage.getItem("lk-url") || ""; $("f-name").value = localStorage.getItem("lk-name") || ""; $("f-about").value = localStorage.getItem("lk-about") || ""; } catch (_) {}
 
   $("start").onclick = async () => {
@@ -337,15 +359,16 @@ function viewNew(message) {
     const manner = document.querySelector("input[name=manner]:checked").value;
     const fail = (m) => { $("start").disabled = false; $("note").innerHTML = `<span class="error">${esc(m)}</span>`; };
     const tokens = $("f-token").value.split(/\s+/).filter(Boolean), url = $("f-url").value.trim();
-    const remember = () => { try { localStorage.setItem("lk-url", url); localStorage.setItem("lk-name", $("f-name").value); localStorage.setItem("lk-about", $("f-about").value); } catch (_) {} };
+    const endpoint = $("f-endpoint").value.trim(), auth = $("f-auth").value.trim();
+    const remember = () => { try { localStorage.setItem("lk-endpoint", endpoint); localStorage.setItem("lk-url", url); localStorage.setItem("lk-name", $("f-name").value); localStorage.setItem("lk-about", $("f-about").value); } catch (_) {} };
     if (pick() === "plan") {
       const list = chosen().filter(c => c.brief.trim());
       if (!list.length) return fail("Ask Gemini to suggest callers first.");
       const body = { demo: kind === "demo", seconds, callers: list.map(c => ({ name: c.name, brief: c.brief, manner: c.manner })) };
       if (kind === "own") {
-        if (!url || !tokens.length) return fail("Paste the LiveKit URL and a join token.");
-        if (tokens.length < list.length) return fail(`Each call needs its own join token: ${list.length} needed, ${tokens.length} given. Paste one per line.`);
-        Object.assign(body, { name: $("f-name").value, url, tokens, agent_brief: $("f-instructions").value.trim() }); remember();
+        if (!endpoint && (!url || !tokens.length)) return fail("Paste the LiveKit URL and a join token, or give a session endpoint.");
+        if (!endpoint && tokens.length < list.length) return fail(`Each call needs its own join token: ${list.length} needed, ${tokens.length} given. Paste one per line, or give a session endpoint.`);
+        Object.assign(body, { name: $("f-name").value, url, tokens, endpoint, auth, image: seen, agent_brief: $("f-instructions").value.trim() || $("f-about").value.trim() }); remember();
       }
       $("start").disabled = true; $("note").textContent = "Connecting…";
       try { const res = await api("/api/batches", body); await refreshList(); location.hash = "#call/" + res.id; } catch (e) { fail(e.message); }
@@ -364,9 +387,9 @@ function viewNew(message) {
       if (kind === "demo") res = await api("/api/calls/selftest", { brief, caller, seconds, manner });
       else {
         const token = tokens[0];
-        if (!url || !token) return fail("Paste the LiveKit URL and a join token.");
+        if (!endpoint && (!url || !token)) return fail("Paste the LiveKit URL and a join token, or give a session endpoint.");
         remember();
-        res = await api("/api/calls", { name: $("f-name").value, url, token, brief, caller, seconds, manner });
+        res = await api("/api/calls", { name: $("f-name").value, url, token: token || "", endpoint, auth, image: seen, brief, caller, seconds, manner });
       }
       await refreshList(); location.hash = "#call/" + res.id;
     } catch (e) { fail(e.message); }
