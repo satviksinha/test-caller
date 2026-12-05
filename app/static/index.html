@@ -78,6 +78,7 @@
   <h2>Call your agent</h2>
   <p class="soft">The caller joins the room this token opens, in the seat a real user would take. It can reach nothing else.</p>
   <div class="form">
+    <label>Agent name, so you can tell calls apart<input id="f-name" placeholder="KouShi tutor, local" autocomplete="off" /></label>
     <label>LiveKit URL<input id="f-url" placeholder="wss://your-project.livekit.cloud" autocomplete="off" /></label>
     <label>Join token<input id="f-token" placeholder="The token your app gives a user when they start a session" autocomplete="off" /></label>
     <label>Who is calling, and what do they want?<textarea id="f-brief" rows="4"></textarea></label>
@@ -127,7 +128,7 @@ async function getJSON(url, opts) { const r = await fetch(url, opts); if (!r.ok)
 async function loadList(selectId) {
   const calls = await getJSON("/api/calls");
   $("picker").innerHTML = calls.length
-    ? calls.map(c => `<option value="${c.id}">${new Date(c.started * 1000).toLocaleTimeString()} · ${c.id.startsWith("selftest") ? "stand-in" : "your agent"} · ${c.status}</option>`).join("")
+    ? calls.map(c => `<option value="${c.id}">${new Date(c.started * 1000).toLocaleTimeString()} · ${escapeHtml(c.target)} · ${c.status}</option>`).join("")
     : "<option>No calls yet</option>";
   const pick = selectId || (calls[0] && calls[0].id);
   if (pick) { $("picker").value = pick; await show(pick); }
@@ -222,7 +223,7 @@ async function begin(url, body) {
 
 $("run").onclick = () => begin("/api/calls/selftest");
 $("call-btn").onclick = () => begin("/api/calls", {
-  url: $("f-url").value, token: $("f-token").value, brief: $("f-brief").value, seconds: Number($("f-seconds").value) || 60,
+  name: $("f-name").value, url: $("f-url").value, token: $("f-token").value, brief: $("f-brief").value, seconds: Number($("f-seconds").value) || 60,
 });
 getJSON("/api/defaults").then(d => { if (!$("f-brief").value) $("f-brief").value = d.brief; });
 try { $("f-url").value = localStorage.getItem("lk-url") || ""; $("f-url").onchange = e => localStorage.setItem("lk-url", e.target.value); } catch (_) {}

@@ -54,6 +54,7 @@ class CallRequest(BaseModel):
     token: str
     brief: str
     seconds: float = 60
+    name: str = ""
 
 
 @app.post("/api/calls")
@@ -66,7 +67,7 @@ async def start_call(req: CallRequest) -> dict:
     if calls.busy():
         raise HTTPException(409, "A call is already running. Wait for it to finish.")
     seconds = max(10, min(req.seconds, 180))
-    return {"id": calls.start_call(req.url.strip(), req.token.strip(), req.brief.strip(), seconds, os.environ["GEMINI_API_KEY"])}
+    return {"id": calls.start_call(req.url.strip(), req.token.strip(), req.brief.strip(), seconds, os.environ["GEMINI_API_KEY"], req.name.strip()[:60])}
 
 
 @app.get("/api/defaults")

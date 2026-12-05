@@ -103,8 +103,8 @@ async def run_call(
             voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice))
         )
 
-    await transport.connect()
     t0 = time.monotonic()
+    await transport.connect()
 
     def now() -> float:
         return time.monotonic() - t0
@@ -113,17 +113,24 @@ async def run_call(
     spoke = Track(SPEAK_RATE)
     transcript: list[dict] = live_lines if live_lines is not None else []
     sound = {"heard": False, "spoke": False}
+    stats = {"resyncs": 0, "resync_ms": [], "frames": 0, "frame_ms": 0, "max_queue": 0}
 
     async with client.aio.live.connect(model=LIVE_MODEL, config=config) as session:
 
         async def listen() -> None:
             """Other side's audio -> Gemini, and onto the heard track."""
             pos = None
-            async for pcm in transport.heard():
-                wall = int(now() * HEAR_RATE) - len(pcm)
-                # Audio arrives in real time. Follow the wall clock only if we drift.
+            async for arrived, pcm in transport.heard():
+                wall = int((arrived - t0) * HEAR_RATE) - len(pcm)
+                # Chunks follow one another. Follow the arrival clock only if we drift.
                 if pos is None or abs(wall - pos) > HEAR_RATE // 5:
+                    if pos is not None:
+                        stats["resyncs"] += 1
+                        stats["resync_ms"].append(round((wall - pos) * 1000 / HEAR_RATE))
                     pos = max(wall, 0)
+                stats["frames"] += 1
+                stats["frame_ms"] = round(len(pcm) * 1000 / HEAR_RATE, 1)
+                stats["max_queue"] = max(stats["max_queue"], getattr(getattr(transport, "_queue", None), "qsize", lambda: 0)())
                 heard.put(pos, pcm)
                 if not sound["heard"] and np.abs(pcm).max() > 1500:
                     sound["heard"] = True
@@ -188,4 +195,5 @@ async def run_call(
     heard.save(heard_path, total)
     spoke.save(spoke_path, total)
     transcript_path.write_text(json.dumps(transcript, ensure_ascii=False, indent=1))
+    (out_dir / f"{label}-stats.json").write_text(json.dumps({**stats, "resync_ms": stats["resync_ms"][:40], "seconds": round(total, 1)}))
     return CallResult(total, heard_path, spoke_path, transcript_path, transcript)

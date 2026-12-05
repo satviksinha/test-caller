@@ -15,10 +15,15 @@ running: dict[str, dict] = {}
 
 
 def list_calls() -> list[dict]:
-    calls = [{"id": cid, "status": state["status"], "started": state["started"]} for cid, state in running.items()]
+    calls = [
+        {"id": cid, "status": state["status"], "started": state["started"], "target": state["meta"]["target"]}
+        for cid, state in running.items()
+    ]
     for call_id, saved in store.all_calls().items():
         if call_id not in running:
-            calls.append({"id": call_id, "status": "done", "started": saved})
+            local = ROOT / call_id
+            target = _meta(local)["target"] if local.exists() else ("Stand-in clinic agent" if call_id.startswith("selftest") else "Your agent")
+            calls.append({"id": call_id, "status": "done", "started": saved, "target": target})
     return sorted(calls, key=lambda c: c["started"], reverse=True)
 
 
@@ -96,10 +101,10 @@ def start_selftest(seconds: float = 40) -> str:
     return _start(call_id, seconds, meta, lambda folder, lines: run_selftest(call_id, folder, seconds, live_lines=lines))
 
 
-def start_call(url: str, token: str, brief: str, seconds: float, api_key: str) -> str:
+def start_call(url: str, token: str, brief: str, seconds: float, api_key: str, name: str = "") -> str:
     """Call an agent the user pointed us at. The token decides which room, and nothing else is reachable."""
     call_id = f"call-{int(time.time())}"
-    meta = {"target": "Your agent", "caller_brief": brief, "agent_brief": None}
+    meta = {"target": name or "Your agent", "caller_brief": brief, "agent_brief": None}
     return _start(
         call_id, seconds, meta,
         lambda folder, lines: run_call(

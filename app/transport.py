@@ -6,6 +6,7 @@ phone line or a raw web socket would be another class with the same methods.
 """
 
 import asyncio
+import time
 from typing import AsyncIterator, Protocol
 
 import numpy as np
@@ -17,8 +18,8 @@ SPEAK_RATE = 24000  # what it sends back
 
 class Transport(Protocol):
     async def connect(self) -> None: ...
-    def heard(self) -> AsyncIterator[np.ndarray]:
-        """Everything the other side says, as 16 kHz mono int16 chunks."""
+    def heard(self) -> AsyncIterator[tuple[float, np.ndarray]]:
+        """Everything the other side says: (time.monotonic() when it arrived, 16 kHz mono int16 chunk)."""
         ...
     async def speak(self, pcm: np.ndarray) -> None:
         """Queue 24 kHz mono int16 audio to be played to the other side."""
@@ -35,8 +36,9 @@ class LiveKitTransport:
         self.url, self.token, self.label = url, token, label
         self.room = rtc.Room()
         self._source = rtc.AudioSource(SPEAK_RATE, 1, queue_size_ms=60_000)
-        self._queue: asyncio.Queue[np.ndarray] = asyncio.Queue()
+        self._queue: asyncio.Queue[tuple[float, np.ndarray]] = asyncio.Queue()
         self._readers: list[asyncio.Task] = []
+        self._reading: set[str] = set()
         self._seen_other = False
 
     async def connect(self) -> None:
@@ -54,15 +56,19 @@ class LiveKitTransport:
                     self._on_track(pub.track)
 
     def _on_track(self, track: rtc.Track, *_args) -> None:
-        if track.kind == rtc.TrackKind.KIND_AUDIO:
+        # A track already in the room when we join is announced twice: once by the
+        # event and once by our own sweep. Reading it twice doubles every frame.
+        if track.kind == rtc.TrackKind.KIND_AUDIO and track.sid not in self._reading:
+            self._reading.add(track.sid)
             self._seen_other = True
             self._readers.append(asyncio.create_task(self._read(track)))
 
     async def _read(self, track: rtc.Track) -> None:
         async for event in rtc.AudioStream(track, sample_rate=HEAR_RATE, num_channels=1):
-            self._queue.put_nowait(np.frombuffer(event.frame.data, dtype=np.int16).copy())
+            # Stamp on arrival, so a backlog read later still lands at the right time.
+            self._queue.put_nowait((time.monotonic(), np.frombuffer(event.frame.data, dtype=np.int16).copy()))
 
-    async def heard(self) -> AsyncIterator[np.ndarray]:
+    async def heard(self) -> AsyncIterator[tuple[float, np.ndarray]]:
         while True:
             yield await self._queue.get()
 
